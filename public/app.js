@@ -342,20 +342,21 @@ function showContent(x, id) {
   $("#v-stage").hidden = !video;
   $("#v-frame").hidden = video;
   if (video) { clearFrame(); showVideo(src, `${id}@${x.version}`, file); }
-  else {
-    clearVideo();
-    const frame = $("#v-frame");
-    if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
-  }
+  else { clearVideo(); showFrame(src); }
   $("#v-open").href = src;
   $("#v-download").href = file;
 }
-function clearFrame() {
-  const frame = $("#v-frame");
-  if (!frame.dataset.src) return;
-  frame.src = "about:blank";
-  frame.dataset.src = "";
+// Each page gets a new frame. Chromium can drop a frame's next page while it still loads the last one, which
+// left the viewer blank when someone moved on quickly. The clone keeps the sandbox and every other attribute.
+function showFrame(src) {
+  const old = $("#v-frame");
+  if ((old.dataset.src ?? "") === src) return;
+  const frame = old.cloneNode();
+  frame.src = src || "about:blank";
+  frame.dataset.src = src;
+  old.replaceWith(frame);
 }
+function clearFrame() { showFrame(""); }
 // A video file is media, not a page: it cannot run script, so it plays in Binder's own player.
 function showVideo(src, key, file) {
   const v = $("#v-video");

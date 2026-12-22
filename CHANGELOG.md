@@ -18,6 +18,10 @@ All notable changes to Binder are recorded here. The format follows [Keep a Chan
 - Uploads stream to disk instead of memory, and S3 storage reads and writes large files in pieces, so memory use no longer grows with file size.
 - When a publish has no HTML file, a video in it becomes the entry before other files.
 
+### Fixed
+
+- The viewer no longer stays blank when you move to another page while one still loads.
+
 ## [0.2.0] - 2026-11-22
 
 First public release. It adds single sign-on, S3 storage, and an AWS quick start.
