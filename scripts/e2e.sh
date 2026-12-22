@@ -44,6 +44,7 @@ if [ "$target" = full ]; then
     sleep 1
   done
   docker exec -e BINDER_TOKEN="$token" -e BINDER_READ_TOKEN="$reader" ${shots:+-e SHOTS=/shots} ${E2E_DEBUG:+-e E2E_DEBUG=1} "$name-ui" bun /e2e/ui.ts
+  docker exec -e BINDER_TOKEN="$token" ${shots:+-e SHOTS=/shots} ${E2E_DEBUG:+-e E2E_DEBUG=1} "$name-ui" bun /e2e/video.ts
 fi
 
 # 2. Running as a fixed host user (--user), as on a NAS whose data folder has its own owner.

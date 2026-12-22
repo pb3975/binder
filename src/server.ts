@@ -1,17 +1,20 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import { authenticator, readCookie, SESSION_COOKIE, type Principal } from "./auth";
 import { loadConfig, type Config } from "./config";
 import { loadSecret, signer } from "./content";
 import { oidcClient } from "./oidc";
-import { openDb, sha256, type Artifact, type ArtifactRow, type FileEntry, type Version } from "./db";
+import { openDb, type Artifact, type ArtifactRow, type FileEntry, type Version } from "./db";
+import { parseRange } from "./range";
 import { openReplication, retry, type Replication } from "./replication";
 import { openStorage, thumbKey, typeOf, versionKey, type NewFile, type Storage } from "./storage";
 import { thumbnailer } from "./thumbs";
+import { discard, receiveUpload, safePath, UploadError, type UploadedFile } from "./upload";
 import { BUILD, VERSION } from "./version";
 import { ZIP_MAX_ENTRIES, zipStream } from "./zip";
 
-const MAX_BYTES = 64 * 1024 * 1024;
+/** The most a JSON body may hold. Only a publish may be large, and it is streamed to disk. */
+const MAX_JSON_BYTES = 1024 * 1024;
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
 // Opaque-origin sandbox for artifact documents: scripts run, but the page can
@@ -47,13 +50,6 @@ function isoDate(s: unknown, fallback: string): string {
   // A bare date means that calendar day; noon UTC keeps it on the same day in every US/EU time zone.
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(s)) ? `${s}T12:00:00Z` : String(s));
   return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
-}
-
-function safePath(p: string): string | null {
-  const clean = normalize(p.replace(/\\/g, "/")).replace(/^(\.\/)+/, "");
-  if (!clean || clean.startsWith("/") || clean.startsWith("..") || clean.includes("/../") || clean.includes("\0"))
-    return null;
-  return clean;
 }
 
 /** Files added, removed, or changed (by hash) from one version to the next. */
@@ -93,6 +89,24 @@ function httpUrl(s: unknown): string | null | undefined {
   }
 }
 const fail = (status: number, error: string) => json({ error }, status);
+
+/** A JSON body of at most MAX_JSON_BYTES. Throws on a larger one before it fills memory. */
+async function readJson(req: Request): Promise<Record<string, unknown>> {
+  const parts: Uint8Array[] = [];
+  let bytes = 0;
+  if (req.body)
+    for await (const chunk of req.body) {
+      if ((bytes += chunk.length) > MAX_JSON_BYTES) throw new Error("body too large");
+      parts.push(chunk);
+    }
+  return JSON.parse(Buffer.concat(parts).toString("utf8"));
+}
+
+/** Bun closes a connection that is quiet for this long. Seconds; 0 means never. */
+type SetIdleTimeout = (seconds: number) => void;
+const DEFAULT_IDLE = 10;
+/** Bun's largest value: a slow client gets four minutes between bytes, not the default ten seconds. */
+const SLOW_CLIENT = 255;
 
 export function createApp(cfg: Config, opts: { now?: () => number; storage?: Storage; replication?: Replication | null } = {}) {
   const now = opts.now ?? Date.now;
@@ -181,16 +195,32 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     return n;
   }
 
-  async function publish(req: Request, who: Principal): Promise<Response> {
-    let form: FormData;
+  /** Runs `use` with a new scratch folder in the data folder, and removes the folder afterwards. */
+  async function withScratch<T>(use: (dir: string) => Promise<T>): Promise<T> {
+    const dir = join(cfg.dataDir, "tmp", crypto.randomUUID());
     try {
-      form = await req.formData();
-    } catch {
-      return fail(400, "expected multipart/form-data with a 'meta' JSON field and one or more 'file' parts");
+      return await use(dir);
+    } finally {
+      discard(dir);
     }
+  }
+
+  const publish = (req: Request, who: Principal, idle: SetIdleTimeout): Promise<Response> =>
+    withScratch(async (dir) => {
+      idle(SLOW_CLIENT);
+      try {
+        const { meta, files } = await receiveUpload(req, dir, cfg.maxUploadBytes);
+        idle(0); // the upload is here; storing it in S3 may take longer than any timeout
+        return await store(req, who, meta, files);
+      } catch (e) {
+        if (e instanceof UploadError) return fail(e.status, e.message);
+        throw e;
+      }
+    });
+
+  async function store(req: Request, who: Principal, rawMeta: string | null, files: UploadedFile[]): Promise<Response> {
     let meta: Record<string, unknown> = {};
-    const rawMeta = form.get("meta");
-    if (typeof rawMeta === "string" && rawMeta.trim()) {
+    if (rawMeta?.trim()) {
       try {
         meta = JSON.parse(rawMeta);
       } catch {
@@ -198,19 +228,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
       }
       if (!meta || typeof meta !== "object" || Array.isArray(meta)) return fail(400, "'meta' must be a JSON object");
     }
-    const uploads = form.getAll("file").filter((f): f is File => f instanceof File);
-    if (!uploads.length) return fail(400, "at least one 'file' part is required");
-
-    const files: { path: string; file: File }[] = [];
-    let bytes = 0;
-    for (const f of uploads) {
-      const path = safePath(f.name || "index.html");
-      if (!path) return fail(400, `unsafe file path: ${f.name}`);
-      if (files.some((x) => x.path === path)) return fail(400, `duplicate file path: ${path}`);
-      bytes += f.size;
-      files.push({ path, file: f });
-    }
-    if (bytes > MAX_BYTES) return fail(413, `artifact exceeds ${MAX_BYTES / 1024 / 1024} MB`);
+    if (!files.length) return fail(400, "at least one 'file' part is required");
 
     // A lone HTML upload becomes index.html, so every page has a predictable entry.
     if (files.length === 1 && /\.html?$/i.test(files[0]!.path)) files[0]!.path = "index.html";
@@ -220,15 +238,10 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
       (requested && paths.includes(requested) && requested) ||
       paths.find((p) => p === "index.html") ||
       paths.find((p) => /\.html?$/i.test(p)) ||
+      paths.find((p) => typeOf(p).startsWith("video/")) ||
       paths[0]!;
-
-    const entries: FileEntry[] = [];
-    const stored: NewFile[] = [];
-    for (const f of files) {
-      const data = await f.file.bytes();
-      entries.push({ path: f.path, size: f.file.size, type: typeOf(f.path), sha256: sha256(data) });
-      stored.push({ path: f.path, data });
-    }
+    const entries: FileEntry[] = files.map((f) => ({ path: f.path, size: f.size, type: typeOf(f.path), sha256: f.sha256 }));
+    const bytes = files.reduce((n, f) => n + f.size, 0);
 
     const source = meta.source_url === undefined ? null : httpUrl(meta.source_url);
     if (source === undefined) return fail(400, "'source_url' must be an http or https URL");
@@ -253,7 +266,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
         thumb: false,
         deleted_at: null, // publishing a removed id brings it back
       };
-      await commitVersion(stored, next, {
+      await commitVersion(files, next, {
         title,
         entry,
         files: entries,
@@ -269,16 +282,19 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     });
   }
 
-  function restore(id: string, n: number, who: Principal, req: Request): Promise<Response> {
-    return serially(async () => {
+  function restore(id: string, n: number, who: Principal, req: Request, idle: SetIdleTimeout): Promise<Response> {
+    idle(0); // copying a large version may take longer than any timeout
+    return serially(() => withScratch(async (dir) => {
       const row = db.row(id);
       const old = db.version(id, n);
       if (!row || row.deleted_at || !old) return fail(404, "not found");
       const files: NewFile[] = [];
+      mkdirSync(dir, { recursive: true });
       for (const f of old.files) {
-        const data = await storage.read(versionKey(id, n, f.path));
-        if (!data) return fail(500, `version ${n} of ${id} is missing ${f.path} in storage`);
-        files.push({ path: f.path, data });
+        const staged = join(dir, String(files.length));
+        if (!(await storage.copyOut(versionKey(id, n, f.path), staged, f.size)))
+          return fail(500, `version ${n} of ${id} is missing ${f.path} in storage`);
+        files.push({ path: f.path, staged });
       }
       const t = iso();
       const { version: _, ...rest } = row;
@@ -289,7 +305,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
         created_at: t,
       });
       return json(view(db.get(id)!, originOf(req)));
-    });
+    }));
   }
 
   function history(id: string, req: Request): Response {
@@ -309,7 +325,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     if (!db.get(id)) return fail(404, "not found");
     let m: Record<string, unknown>;
     try {
-      m = (await req.json()) as Record<string, unknown>;
+      m = await readJson(req);
     } catch {
       return fail(400, "expected a JSON body");
     }
@@ -347,10 +363,34 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
   }
 
   /**
+   * A stored file, or the one byte range the request asks for. Null when it is missing. Both storage
+   * backends answer the same way, and neither holds a large file in memory.
+   */
+  async function sendFile(req: Request, key: string, size: number, headers: Record<string, string>, maxRange = Infinity): Promise<Response | null> {
+    // If-Range needs no check: a version's files never change, so any range is a range of the same file.
+    const range = parseRange(req.headers.get("range"), size);
+    if (range === "unsatisfiable")
+      return new Response(null, { status: 416, headers: { ...headers, "accept-ranges": "bytes", "content-range": `bytes */${size}` } });
+    // A server may answer with less than the range asked for; a player then asks for the rest (RFC 9110, 15.3.7).
+    if (range) range.end = Math.min(range.end, range.start + maxRange);
+    const body = await storage.open(key, range?.start ?? 0, range?.end ?? size);
+    if (!body) return null;
+    return new Response(body, {
+      status: range ? 206 : 200,
+      headers: {
+        ...headers,
+        "accept-ranges": "bytes",
+        ...(range ? { "content-range": `bytes ${range.start}-${range.end - 1}/${size}` } : {}),
+      },
+    });
+  }
+
+  /**
    * One version as a file to keep: the file itself when the version has one file, otherwise a zip
    * with a top folder. It is an attachment with a sandbox CSP, so a browser saves it and never runs it here.
    */
-  async function download(id: string, n: number | null): Promise<Response> {
+  async function download(req: Request, id: string, n: number | null, idle: SetIdleTimeout): Promise<Response> {
+    idle(SLOW_CLIENT); // a large file in a zip is checksummed before its first byte is sent
     const row = db.row(id);
     const v = row && !row.deleted_at ? db.version(id, n ?? row.version) : null;
     if (!v) return fail(404, "not found");
@@ -366,12 +406,11 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
       const f = v.files[0]!;
       // The id is [\w-]+; keep the extension only when it is plain ASCII, so the header stays well-formed.
       const ext = f.path.match(/\.[A-Za-z0-9]{1,10}$/)?.[0] ?? "";
-      const file = await storage.read(versionKey(id, v.version, f.path));
-      if (!file) return fail(404, "not found");
-      return new Response(file, { headers: headers(`${name}${ext}`, f.type || "application/octet-stream") });
+      const res = await sendFile(req, versionKey(id, v.version, f.path), f.size, headers(`${name}${ext}`, f.type || "application/octet-stream"));
+      return res ?? fail(404, "not found");
     }
     if (v.files.length > ZIP_MAX_ENTRIES) return fail(422, `this version has more than ${ZIP_MAX_ENTRIES} files, too many for a zip`);
-    const entries = v.files.map((f) => ({ path: `${name}/${f.path}`, read: () => readBytes(versionKey(id, v.version, f.path)) }));
+    const entries = v.files.map((f) => ({ path: `${name}/${f.path}`, size: f.size, read: (start: number, end: number) => readBytes(versionKey(id, v.version, f.path), start, end) }));
     return new Response(zipStream(entries, new Date(v.created_at)), { headers: headers(`${name}.zip`, "application/zip") });
   }
 
@@ -389,39 +428,37 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     return new Response(body, { headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
   }
 
-  async function readBytes(key: string): Promise<Uint8Array> {
-    const f = await storage.read(key);
-    if (!f) throw new Error(`storage is missing ${key}`);
-    return f.bytes();
+  async function readBytes(key: string, start: number, end: number): Promise<Uint8Array> {
+    const body = await storage.open(key, start, end);
+    if (!body) throw new Error(`storage is missing ${key}`);
+    return new Response(body).bytes();
   }
 
   /** Serves one file of one version. The token in the path is the only credential. */
-  async function content(id: string, n: number, tok: string, rest: string): Promise<Response> {
+  async function content(req: Request, id: string, n: number, tok: string, rest: string): Promise<Response> {
     const mode = sign.verify(id, n, tok);
     if (!mode) return new Response("link expired or invalid; reopen it from Binder", { status: 403 });
     const v = db.version(id, n);
     if (!v || db.row(id)?.deleted_at) return new Response("not found", { status: 404 });
     const path = safePath(rest || v.entry);
-    if (!path || !v.files.some((f) => f.path === path)) return new Response("not found", { status: 404 });
-    const file = await storage.read(versionKey(id, n, path));
-    if (!file) return new Response("not found", { status: 404 });
-    return new Response(file, {
-      headers: {
-        "content-type": typeOf(path),
-        // Render mode also limits every fetch to Binder and a few public CDNs, so a preview
-        // cannot capture a private http or https service. Frames may only come from Binder.
-        "content-security-policy":
-          mode === "render"
-            ? `sandbox allow-scripts; default-src ${renderSources} data: blob: 'unsafe-inline' 'unsafe-eval'; ` +
-              // No frames, objects, or workers: a nested document (even another artifact's
-              // view-mode URL on Binder's own origin) would not carry this policy.
-              `frame-src 'none'; object-src 'none'; worker-src 'none'`
-            : VIEW_CSP,
-        "x-content-type-options": "nosniff",
-        "cache-control": "private, max-age=3600", // a version never changes; the URL rotates hourly
-        "referrer-policy": "no-referrer",
-      },
-    });
+    const file = v.files.find((f) => f.path === path);
+    if (!path || !file) return new Response("not found", { status: 404 });
+    const res = await sendFile(req, versionKey(id, n, path), file.size, {
+      "content-type": typeOf(path),
+      // Render mode also limits every fetch to Binder and a few public CDNs, so a preview
+      // cannot capture a private http or https service. Frames may only come from Binder.
+      "content-security-policy":
+        mode === "render"
+          ? `sandbox allow-scripts; default-src ${renderSources} data: blob: 'unsafe-inline' 'unsafe-eval'; ` +
+            // No frames, objects, or workers: a nested document (even another artifact's
+            // view-mode URL on Binder's own origin) would not carry this policy.
+            `frame-src 'none'; object-src 'none'; worker-src 'none'`
+          : VIEW_CSP,
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, max-age=3600", // a version never changes; the URL rotates hourly
+      "referrer-policy": "no-referrer",
+    }, storage.maxRange);
+    return res ?? new Response("not found", { status: 404 });
   }
 
   /** The page Chromium screenshots for previews. Frames are limited to Binder's own content path. */
@@ -461,7 +498,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
   async function signIn(req: Request): Promise<Response> {
     let body: { token?: unknown };
     try {
-      body = (await req.json()) as { token?: unknown };
+      body = await readJson(req);
     } catch {
       return fail(400, "expected a JSON body with a 'token' field");
     }
@@ -522,7 +559,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     return json({ ok: h.ok, version: VERSION, build: BUILD, replication: h.detail }, h.ok ? 200 : 503);
   }
 
-  async function fetch(req: Request, server?: { requestIP(r: Request): { address: string } | null }): Promise<Response> {
+  async function fetch(req: Request, server?: { requestIP(r: Request): { address: string } | null; timeout?(r: Request, seconds: number): void }): Promise<Response> {
     const url = new URL(req.url);
     let path: string;
     try {
@@ -542,7 +579,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
       // The UI shell is public. It holds no data, so a signed-out browser can show the sign-in screen.
       if (path === "/" || path.startsWith("/a/")) return staticFile("index.html");
       if (!/^\/(api|raw|thumb|c|render)\//.test(path)) return staticFile(path.slice(1));
-      if ((m = path.match(/^\/c\/([\w-]+)\/(\d+)\/([\w.-]+)\/?(.*)$/))) return content(m[1]!, Number(m[2]), m[3]!, m[4]!);
+      if ((m = path.match(/^\/c\/([\w-]+)\/(\d+)\/([\w.-]+)\/?(.*)$/))) return content(req, m[1]!, Number(m[2]), m[3]!, m[4]!);
       if ((m = path.match(/^\/render\/([\w-]+)\/(\d+)\/([\w.-]+)$/))) return renderWrapper(m[1]!, Number(m[2]), m[3]!);
     }
 
@@ -563,16 +600,20 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     if (isWrite && who.scope !== "write") return fail(403, "this identity can read but not write");
     // Decided here, after the router decoded the path and the caller may write: every write that reaches a
     // handler waits for the copy, whatever spelling of the URL reached it.
-    const res = await authorized(req, path, method, who);
-    return isWrite ? durable(res) : res;
+    const idle: SetIdleTimeout = (seconds) => server?.timeout?.(req, seconds);
+    const res = await authorized(req, path, method, who, idle);
+    if (!isWrite) return res;
+    const answer = await durable(res);
+    idle(DEFAULT_IDLE); // the timeout belongs to the connection, which may stay open after a publish
+    return answer;
   }
 
   /** Routes for an identified caller. Writes here are made durable by the caller, `fetch`. */
-  async function authorized(req: Request, path: string, method: string, who: Principal): Promise<Response> {
+  async function authorized(req: Request, path: string, method: string, who: Principal, idle: SetIdleTimeout): Promise<Response> {
     let m: RegExpMatchArray | null;
     if (path === "/api/artifacts") {
       if (method === "GET") return json({ artifacts: db.list().map((a) => view(a, originOf(req))) });
-      if (method === "POST") return publish(req, who);
+      if (method === "POST") return publish(req, who, idle);
     }
     if ((m = path.match(/^\/api\/artifacts\/([\w-]+)$/))) {
       const id = m[1]!;
@@ -585,9 +626,9 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     }
     if ((m = path.match(/^\/api\/artifacts\/([\w-]+)\/versions$/)) && method === "GET") return history(m[1]!, req);
     if ((m = path.match(/^\/api\/artifacts\/([\w-]+)(?:\/versions\/(\d+))?\/download$/)) && method === "GET")
-      return download(m[1]!, m[2] ? Number(m[2]) : null);
+      return download(req, m[1]!, m[2] ? Number(m[2]) : null, idle);
     if ((m = path.match(/^\/api\/artifacts\/([\w-]+)\/versions\/(\d+)\/restore$/)) && method === "POST")
-      return restore(m[1]!, Number(m[2]), who, req);
+      return restore(m[1]!, Number(m[2]), who, req, idle);
     if ((m = path.match(/^\/api\/artifacts\/([\w-]+)\/thumbnail$/)) && method === "POST") {
       if (!db.get(m[1]!)) return fail(404, "not found");
       await storage.delete(thumbKey(m[1]!));
@@ -649,7 +690,8 @@ if (import.meta.main) {
   const server = Bun.serve({
     port: cfg.port,
     hostname: cfg.host,
-    maxRequestBodySize: 80 * 1024 * 1024,
+    // Binder enforces its own limits as a body arrives (receiveUpload, readJson), with a clear message.
+    maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     fetch: app.fetch,
     error(e) {
       console.error(e);

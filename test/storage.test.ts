@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialProvider, type Credentials } from "../src/aws";
 import { storageConfig } from "../src/config";
-import { CONFLICT_ATTEMPTS, localStorage, s3Storage, versionKey, type Ledger, type Storage } from "../src/storage";
+import { CHUNK, CONFLICT_ATTEMPTS, localStorage, s3Storage, versionKey, type Ledger, type Storage } from "../src/storage";
 import { owner, publisher, startBinder, writer } from "./helpers";
 
 type Backend = {
@@ -84,6 +84,25 @@ for (const backend of backends) {
       expect(r.status).toBe(200);
       expect(r.headers.get("location")).toBeNull();
       expect(await r.text()).toBe("<p>x</p>");
+    });
+
+    test("open and copyOut handle a file of several chunks, any range of it, and a missing file", async () => {
+      const { storage, dataDir } = backend.make();
+      const data = new Uint8Array(2 * CHUNK + 5).map((_, i) => (i >> 10) ^ i);
+      const staged = join(dataDir, "tmp", "upload");
+      writeFileSync(staged, data);
+      await storage.addVersion("clip", [{ path: "clip.mp4", staged }, { path: "empty.txt", data: bytes("") }], ledger());
+      const key = versionKey("clip", 1, "clip.mp4");
+      for (const [start, end] of [[0, data.length], [0, 2], [CHUNK - 1, CHUNK + 1], [3, 2 * CHUNK + 4], [data.length - 1, data.length]] as const) {
+        const got = await new Response(await storage.open(key, start, end)).bytes();
+        expect(Buffer.from(got).equals(data.subarray(start, end))).toBe(true);
+      }
+      expect(await new Response(await storage.open(versionKey("clip", 1, "empty.txt"), 0, 0)).text()).toBe("");
+      const copy = join(dataDir, "tmp", "copy");
+      expect(await storage.copyOut(key, copy, data.length)).toBe(true);
+      expect(Buffer.from(await Bun.file(copy).bytes()).equals(data)).toBe(true);
+      expect(await storage.open(versionKey("clip", 1, "nope"), 0, 5)).toBeNull();
+      expect(await storage.copyOut(versionKey("clip", 1, "nope"), copy, 5)).toBe(false);
     });
 
     test("addVersion stores every file, then records the next number", async () => {
@@ -173,6 +192,32 @@ for (const backend of backends) {
       expect(zip.headers.get("content-type")).toBe("application/zip");
       const z = new Uint8Array(await zip.arrayBuffer());
       expect([z[0], z[1], z[2], z[3]]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    });
+
+    test("a file of several chunks plays by range, downloads, and restores", async () => {
+      const data = new Uint8Array(CHUNK + 1000).map((_, i) => (i >> 9) ^ i);
+      const f = new FormData();
+      f.set("meta", JSON.stringify({ id: "clip", title: "Clip" }));
+      f.append("file", new File([data], "clip.mp4"));
+      const r = await fetch(`${b.base}/api/artifacts`, { method: "POST", headers: writer, body: f });
+      expect(r.status).toBe(201);
+      const restored = await (await fetch(`${b.base}/api/artifacts/clip/versions/1/restore`, { method: "POST", headers: writer })).json();
+      expect(restored.version).toBe(2);
+      // As a player does: ask for the rest of the file until there is no more. Every answer needs a length.
+      let at = 500;
+      while (at < data.length) {
+        const part = await fetch(restored.content_url, { headers: { range: `bytes=${at}-` }, redirect: "manual" });
+        const got = Buffer.from(await part.arrayBuffer());
+        expect(part.status).toBe(206);
+        expect(part.headers.get("content-length")).toBe(String(got.length));
+        expect(part.headers.get("content-range")).toBe(`bytes ${at}-${at + got.length - 1}/${data.length}`);
+        expect(part.headers.get("content-type")).toBe("video/mp4");
+        expect(part.headers.get("content-security-policy")).toStartWith("sandbox allow-scripts");
+        expect(got.length > 0 && got.equals(data.subarray(at, at + got.length))).toBe(true);
+        at += got.length;
+      }
+      const whole = await get("/api/artifacts/clip/download");
+      expect(Buffer.from(await whole.arrayBuffer()).equals(data)).toBe(true);
     });
 
     test("concurrent publishes never share an id or a version number", async () => {

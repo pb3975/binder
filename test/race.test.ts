@@ -14,10 +14,10 @@ let open = () => {};
 let reading = () => {};
 const readStarted = () => new Promise<void>((r) => (reading = r));
 const slow: Storage = Object.assign(Object.create(inner), {
-  async read(key: string) {
+  async copyOut(key: string, path: string, size: number) {
     reading();
     if (gate) await gate;
-    return inner.read(key);
+    return inner.copyOut(key, path, size);
   },
 });
 const shut = () => (gate = new Promise((r) => (open = () => { gate = null; r(); })));

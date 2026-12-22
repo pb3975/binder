@@ -2,6 +2,18 @@
 
 Newest first. Each entry says what was decided and why. [design.md](design.md) has the full reasoning.
 
+## 2026-12-22: Store and play videos
+
+**Need:** agents and people record screens. Binder should keep those next to the pages, and play them, without a second tool.
+
+- **A video is an artifact like any other.** Same request, same history, restore, and download. A version whose entry file is a video opens in a player. Without an HTML file, a video is the entry. No schema change.
+- **Stream uploads to disk with our own multipart reader** (`src/multipart.ts`, about 100 lines). `Request.formData()` holds the body in memory, so a larger limit alone would let one upload stop a small container. A test compares the reader with `formData()`. Rejected: a separate upload route with resumable chunks. It would break "publishing is one HTTP request", and `curl` cannot speak it.
+- **The limit is 1 GB, set by `BINDER_MAX_UPLOAD_MB`** (it was a fixed 64 MB for everything). The maximum is 4000 MB, because a zip without ZIP64 ends at 4 GB.
+- **Byte ranges on `/c/` and on one-file downloads,** the same on local and S3 storage.
+- **Play in the UI shell, not in the sandboxed frame.** A media file cannot run script, and the shell already shows image artifacts directly. The sandbox for pages is unchanged.
+- **Card previews are drawn in the browser.** Works in the `slim` image and adds no ffmpeg.
+- **No transcoding.** ffmpeg would be the largest dependency in the image, and it would parse untrusted media on the server. The skill tells agents to publish MP4 (H.264) or WebM. A file the browser cannot play shows a message and a download button.
+
 ## 2026-11-22: Landing page on GitHub Pages, deployed by Actions
 
 **Need:** a public page that says what Binder is, shows it, and gives the real commands, without a second site to run and without weakening what Binder promises about trust.

@@ -12,7 +12,7 @@ export function startBinder(over: Partial<Config> = {}, opts: { now?: () => numb
   const cfg: Config = {
     dataDir, host: "127.0.0.1", port: 0, publicUrl: null, chromium: null, previewHosts: DEFAULT_PREVIEW_HOSTS,
     // Default: Tailscale-style header mode, as on a tailnet behind `tailscale serve`.
-    auth: headerAuth(), storage: { kind: "local" }, secretKey: null, litestreamSocket: null, ...over,
+    auth: headerAuth(), storage: { kind: "local" }, maxUploadBytes: 64 * 1024 * 1024, secretKey: null, litestreamSocket: null, ...over,
   };
   const app = createApp(cfg, { now: opts.now, storage: opts.storage, replication: opts.replication });
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.fetch });

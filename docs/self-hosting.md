@@ -70,6 +70,8 @@ Set `BINDER_PUBLIC_URL` in `fly.toml` to your app's URL. Fly stops idle machines
 
 Binder speaks plain HTTP. Put it behind something that adds TLS: Caddy (`reverse_proxy 127.0.0.1:8480`), nginx, Traefik, Cloudflare Tunnel, a cloud load balancer, or `tailscale serve`. Then set `BINDER_PUBLIC_URL` to the HTTPS URL, so links in API responses are right and session cookies get the `Secure` flag.
 
+Uploads can be large (1 GB by default, see `BINDER_MAX_UPLOAD_MB`), and proxies have their own limits. nginx refuses bodies over 1 MB until you set `client_max_body_size`, and Cloudflare caps uploads by plan. If a large video fails with a `413` that is not JSON, the proxy sent it.
+
 ## Storage
 
 Binder keeps two kinds of data: the SQLite database (artifacts, versions, tokens) and the files of every version plus their previews. `BINDER_STORAGE` says where the files go.
@@ -166,6 +168,7 @@ Binder reads all configuration from environment variables. Every variable is opt
 | `BINDER_ALLOWED_USERS` | unset | Header and oidc modes. Comma list of logins or emails, `*@example.com`, or `*`. Required in header mode. |
 | `BINDER_TRUSTED_PROXIES` | `127.0.0.1,::1` | Header mode only. Peer addresses (IPs or IPv4 CIDRs) the header is accepted from. |
 | `BINDER_STORAGE` | `local` | `local`, or `s3://<bucket>/<prefix>` to keep files in S3 and copy the database there. See [Storage](#storage). |
+| `BINDER_MAX_UPLOAD_MB` | `1024` | The most one publish may hold, all files together, from 1 to 4000. Uploads stream to the data folder's `tmp/` first, so disk space is the real limit, not memory. Every version is kept, so set it lower on a small volume. |
 | `BINDER_SECRET_KEY` | unset (`secret.key` in the data folder) | Base64 of at least 32 random bytes. Signs content links and sessions. Required with S3 storage. |
 | `AWS_REGION`, `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, ... | unset | The standard AWS variables, for S3 storage only. See [S3 storage](#s3-storage). |
 | `BINDER_OIDC_ISSUER` | unset | Oidc mode, required. The provider's issuer URL, exactly as its discovery document says it. |
