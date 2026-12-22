@@ -119,6 +119,45 @@ for (const dark of [false, true]) {
   }
 }
 
+// Next, pressed while the page before it still loads. Reusing one iframe left the viewer blank in about 4 of 10 tries,
+// so try 12 times. Each page tells the viewer that it ran.
+{
+  const b = await browser();
+  try {
+    await signIn(b, process.env.BINDER_TOKEN!);
+    await b.evaluate(`(async () => {
+      for (const id of ["quick-a", "quick-b"]) {
+        const f = new FormData();
+        f.set("meta", JSON.stringify({ id, title: id, project: "quick-next" }));
+        f.append("file", new File(["<!doctype html><p>" + id + "<script>parent.postMessage('" + id + " ran', '*')</script>"], "index.html", { type: "text/html" }));
+        const r = await fetch("/api/artifacts", { method: "POST", headers: { "X-Binder": "1", Authorization: "Bearer ${process.env.BINDER_TOKEN}" }, body: f });
+        if (!r.ok) throw new Error("publish failed: " + r.status);
+      }
+    })()`);
+    let blank = 0;
+    for (let i = 0; i < 12; i++) {
+      await b.goto(`${B}/?project=quick-next`, 150);
+      await b.waitFor(`document.querySelectorAll('[data-id^="quick-"]').length === 2`);
+      const next = await b.evaluate<string>(`(async () => {
+        window.__ran = [];
+        addEventListener("message", (e) => __ran.push(e.data));
+        document.querySelector('[data-id^="quick-"]').click();
+        await new Promise((r) => setTimeout(r, 5));
+        document.querySelector("#v-next").click();
+        return location.pathname.split("/").pop();
+      })()`);
+      if (!(await b.waitFor(`__ran.includes("${next} ran")`, 2000).catch(() => false))) blank++;
+    }
+    check("Next, pressed while a page loads, never leaves the viewer blank", blank === 0, `${blank} of 12 blank`);
+    check("a new frame keeps the sandbox", (await b.evaluate<string>(`document.querySelector("#v-frame").sandbox.value`)) === "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads");
+    await b.evaluate(`document.querySelector("#v-back").click()`);
+    await b.waitFor(`document.querySelector("#viewer").hidden`);
+    check("closing the viewer unloads the page", await b.evaluate(`document.querySelector("#v-frame").src === "about:blank"`));
+  } finally {
+    b.close();
+  }
+}
+
 // Restore, then a read-only user sees no write actions. Restore mutates data, so run it last and once.
 {
   const b = await browser();
