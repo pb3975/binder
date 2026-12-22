@@ -2,7 +2,7 @@
 
 A small, self-hosted library for the pages your AI agents build.
 
-Agents make a lot of things that are not code: interactive explainers, diagrams, dashboards, quizzes, design options, reports, screen recordings. They are usually one HTML file, sometimes a folder, and they end up scattered across threads, machines, and temp folders. Binder gives them one home. An agent publishes with one HTTP request. Binder files the page by project and kind, keeps every version, and shows it in a sandboxed viewer that you and your team can browse.
+Agents make a lot of things that are not code: interactive explainers, diagrams, dashboards, quizzes, design options, reports, screen recordings. They are usually one HTML file, sometimes a folder, and they end up scattered across threads, machines, and temp folders. Binder gives them one home. An agent publishes with one HTTP request. Binder files the page by project and kind, keeps every version, and opens it in a viewer that you and your team can browse. Pages run in a sandbox.
 
 ![The Binder library, grouped by project](docs/images/library.png)
 

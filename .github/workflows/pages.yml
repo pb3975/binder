@@ -10,6 +10,8 @@ on:
       - public/icon.svg
       - docs/images/library.png
       - docs/images/library-dark.png
+      - docs/images/video.png
+      - docs/images/video-dark.png
       - scripts/build-site.sh
       - .github/workflows/pages.yml
   workflow_dispatch:

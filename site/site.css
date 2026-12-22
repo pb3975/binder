@@ -37,6 +37,7 @@
 /* One hue per section, used by its heading tab and its index tab. Start is the accent's indigo. */
 .hue-publish { --hue: 200; }
 .hue-history { --hue: 75; }
+.hue-video { --hue: 240; }
 .hue-sandbox { --hue: 28; }
 .hue-teams { --hue: 335; }
 .hue-small { --hue: 145; }

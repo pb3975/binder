@@ -44,7 +44,7 @@ const sourced = () =>
 
 describe("build-site.sh", () => {
   test("copies the page, fonts, icon, and screenshots, and marks the folder for Pages", () => {
-    for (const f of ["index.html", "site.css", "site.js", "icon.svg", ".nojekyll", "fonts/inter.woff2", "fonts/fraunces.woff2", "images/library.png", "images/library-dark.png"])
+    for (const f of ["index.html", "site.css", "site.js", "icon.svg", ".nojekyll", "fonts/inter.woff2", "fonts/fraunces.woff2", "images/library.png", "images/library-dark.png", "images/video.png", "images/video-dark.png"])
       expect(existsSync(join(out, f))).toBe(true);
   });
 
