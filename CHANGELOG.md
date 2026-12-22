@@ -6,8 +6,17 @@ All notable changes to Binder are recorded here. The format follows [Keep a Chan
 
 ### Added
 
+- Videos. Publish an MP4, WebM, or MOV file with the same request, and Binder plays it in the viewer, with seeking and full screen. Its card shows a frame and the length, in both images. Playback also works for a video inside a multi-file page. Binder does not convert videos; a file the browser cannot play offers a download.
+- `BINDER_MAX_UPLOAD_MB` sets the most one publish may hold.
+- `/c/` and one-file downloads answer `Range` requests, on local and S3 storage.
 - A landing page at <https://pb3975.github.io/binder/>, built from `site/` by `scripts/build-site.sh` and deployed by `.github/workflows/pages.yml` when its files change on `main`. It loads nothing from another origin. CI checks that its commands match `README.md` and that it works in Chrome at phone and desktop widths, in light and dark.
 - `docs/images/library-dark.png`, the library in dark mode, from the same e2e run as `library.png`.
+
+### Changed
+
+- The upload limit is 1 GB by default. It was 64 MB. Set `BINDER_MAX_UPLOAD_MB=64` to keep the old limit.
+- Uploads stream to disk instead of memory, and S3 storage reads and writes large files in pieces, so memory use no longer grows with file size.
+- When a publish has no HTML file, a video in it becomes the entry before other files.
 
 ## [0.2.0] - 2026-11-22
 

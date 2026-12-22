@@ -29,7 +29,7 @@ export function thumbnailer(opts: {
   async function render(id: string) {
     const a = db.get(id);
     if (!a || !bin || !origin) return;
-    if (!/\.html?$/i.test(a.entry)) return; // images and SVGs preview themselves; other files get a cover
+    if (!/\.html?$/i.test(a.entry)) return; // images and videos preview themselves in the UI; other files get a cover
     const out = join(tmpDir, `thumb-${id}-${crypto.randomUUID()}.png`);
     const profile = join(process.env.TMPDIR ?? "/tmp", `binder-chrome-${id}-${Date.now()}`);
     const proc = Bun.spawn(

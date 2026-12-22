@@ -55,6 +55,8 @@ async function refreshIfStale() {
   state.versions = null;
   return true;
 }
+// Whether an artifact or one of its versions opens on a video file.
+const isVideo = (x) => Boolean(x.files.find((f) => f.path === x.entry)?.type.startsWith("video/"));
 const httpLink = (url) => /^https?:\/\//i.test(url ?? "");
 
 function toast(msg) {
@@ -157,11 +159,74 @@ function buildGroups(list) {
 function thumbHtml(a) {
   const isImg = /\.(svg|png|jpe?g|webp|gif|avif)$/i.test(a.entry);
   const v = encodeURIComponent(a.updated_at);
+  if (isVideo(a)) return `<div class="thumb" data-video="${a.id}"><div class="cover"><span>${esc(a.title.trim().charAt(0))}</span></div></div>`;
   const img = isImg
     ? `<img class="contain" loading="lazy" alt="" src="${esc(localPath(a.content_url))}">`
     : a.thumb ? `<img loading="lazy" alt="" src="/thumb/${a.id}.png?v=${v}">` : "";
   return `<div class="thumb"><div class="cover"><span>${esc(a.title.trim().charAt(0))}</span></div>${img}</div>`;
 }
+
+// ---------- Video previews ----------
+// A video previews itself: when its card scrolls into view, the browser reads the header and one frame by
+// range request, draws it, and lets the video go. So previews need no server-side renderer, and at most
+// two videos hold a connection at a time.
+const posters = new Map(); // "<id>@<version>" -> promise of { src, duration }, or null when it cannot play here
+let posterSlots = 2;
+const posterQueue = [];
+const fmtDuration = (s) => {
+  const t = Math.round(s), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, ss = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+};
+async function capturePoster(url) {
+  if (posterSlots) posterSlots--;
+  else await new Promise((go) => posterQueue.push(go)); // takes over the slot of the capture that ends
+  const v = document.createElement("video");
+  const event = (name) => new Promise((ok, no) => {
+    v.addEventListener(name, ok, { once: true });
+    v.addEventListener("error", () => no(new Error("cannot play")), { once: true });
+    setTimeout(() => no(new Error("timed out")), 15_000);
+  });
+  try {
+    v.muted = v.playsInline = true;
+    v.preload = "auto";
+    const ready = event("loadeddata");
+    v.src = url;
+    await ready;
+    const duration = Number.isFinite(v.duration) ? v.duration : 0;
+    // The first frame is often blank, so step a little way in.
+    const seeked = event("seeked");
+    v.currentTime = Math.min(1, duration / 4);
+    await seeked;
+    const c = document.createElement("canvas");
+    c.width = Math.min(640, v.videoWidth);
+    c.height = Math.round((c.width * v.videoHeight) / v.videoWidth);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    return { src: c.toDataURL("image/jpeg", 0.8), duration };
+  } catch {
+    return null; // the generated cover stays
+  } finally {
+    v.removeAttribute("src");
+    v.load(); // closes the connection
+    posterQueue.length ? posterQueue.shift()() : posterSlots++;
+  }
+}
+const posterSeen = new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) { posterSeen.unobserve(e.target); void showPoster(e.target); }
+}, { rootMargin: "200px" });
+async function showPoster(thumb) {
+  const a = state.all.find((x) => x.id === thumb.dataset.video);
+  if (!a) return;
+  const key = `${a.id}@${a.version}`;
+  if (!posters.has(key)) posters.set(key, capturePoster(localPath(a.content_url)));
+  const p = await posters.get(key);
+  if (!p || !thumb.isConnected) return;
+  const img = new Image();
+  img.alt = "";
+  img.src = p.src;
+  thumb.append(img);
+  if (p.duration) thumb.insertAdjacentHTML("beforeend", `<span class="duration"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1l7 4-7 4z"/></svg><span class="sr-only">Video, </span>${fmtDuration(p.duration)}</span>`);
+}
+
 function cardHtml(a) {
   return `<a class="card" href="/a/${a.id}" data-id="${a.id}" style="--hue:${hue(a.project)}">
     <div class="thumb-wrap" style="position:relative">${thumbHtml(a)}<span class="kind-badge">${esc(pretty(a.kind))}</span></div>
@@ -230,6 +295,8 @@ function render() {
       ${state.group === "none" ? "" : `<div class="group-head"><h2>${state.group === "project" ? `<span class="tab" style="--hue:${hue(g.key)}"></span>` : ""}${esc(g.label)}</h2><span class="n">${g.items.length}</span></div>`}
       <div class="${state.view === "list" ? "list" : "grid"}">${g.items.map(item).join("")}</div>
     </section>`).join("");
+  posterSeen.disconnect();
+  for (const t of out.querySelectorAll("[data-video]")) posterSeen.observe(t);
   // Fall back to the generated cover when a preview image is missing.
   for (const img of out.querySelectorAll(".thumb img")) img.addEventListener("error", () => img.remove(), { once: true });
 }
@@ -253,19 +320,76 @@ function openViewer(id, push = true, refreshed = false) {
   $("#v-title").textContent = a.title;
   $("#v-sub").innerHTML = `<span class="dot"></span>${esc(pretty(a.project))} · ${esc(pretty(a.kind))} · ${fmtDate(a.published_at)}`;
   if (state.current !== id || !state.versions || state.versions[0]?.artifact_id !== id) { state.versions = null; state.viewing = null; }
-  showContent(localPath(state.viewing ? state.versions.find((v) => v.version === state.viewing).content_url : a.content_url), id, state.viewing ?? a.version);
+  showContent(state.viewing ? state.versions.find((v) => v.version === state.viewing) : a, id);
   const idx = state.visible.findIndex((x) => x.id === id);
   $("#v-prev").disabled = idx <= 0;
   $("#v-next").disabled = idx < 0 || idx >= state.visible.length - 1;
   renderPanel(a);
   if (push) history.pushState({ viewer: true }, "", `/a/${id}${location.search}`);
 }
-function showContent(src, id, version) {
-  const frame = $("#v-frame");
-  if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
+/** Shows `x`, an artifact or one of its versions: a page in the sandboxed frame, a video in the player. */
+function showContent(x, id) {
+  const src = localPath(x.content_url);
+  const video = isVideo(x);
+  const file = `/api/artifacts/${encodeURIComponent(id)}/versions/${x.version}/download`;
+  $("#v-stage").hidden = !video;
+  $("#v-frame").hidden = video;
+  if (video) { clearFrame(); showVideo(src, `${id}@${x.version}`, file); }
+  else {
+    clearVideo();
+    const frame = $("#v-frame");
+    if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
+  }
   $("#v-open").href = src;
-  $("#v-download").href = `/api/artifacts/${encodeURIComponent(id)}/versions/${version}/download`;
+  $("#v-download").href = file;
 }
+function clearFrame() {
+  const frame = $("#v-frame");
+  if (!frame.dataset.src) return;
+  frame.src = "about:blank";
+  frame.dataset.src = "";
+}
+// A video file is media, not a page: it cannot run script, so it plays in Binder's own player.
+function showVideo(src, key, file) {
+  const v = $("#v-video");
+  // The same version again, under a fresh signed URL: leave playback alone while the old URL still works.
+  const same = v.dataset.key === key;
+  if (same && (v.dataset.src === src || !stale(v.dataset.src))) return;
+  const resume = same && { at: v.currentTime, playing: !v.paused };
+  v.dataset.key = key;
+  v.dataset.src = src;
+  v.hidden = false;
+  $("#v-novideo").hidden = true;
+  $("#v-novideo-download").href = file;
+  v.src = src;
+  if (resume) {
+    v.currentTime = resume.at; // before the metadata arrives, this sets where playback starts
+    if (resume.playing) v.play().catch(() => {});
+  } else v.focus({ preventScroll: true }); // so Space plays it at once
+}
+function clearVideo() {
+  const v = $("#v-video");
+  if (!v.dataset.key) return;
+  v.dataset.key = v.dataset.src = "";
+  v.pause();
+  v.removeAttribute("src");
+  v.load(); // stops the download
+}
+$("#v-video").addEventListener("error", async (e) => {
+  const v = e.target;
+  const failed = v.dataset.src;
+  if (!failed) return; // the player was closed
+  if (stale(failed)) {
+    // The signed URL ran out during playback. Get a new one and go on from the same place.
+    await refreshIfStale().catch((err) => toast(err.message));
+    if (v.dataset.src !== failed) return; // closed, or another video, while waiting
+    state.viewing = null;
+    openViewer(state.current, false, true);
+    if (v.dataset.src !== failed) return;
+  }
+  v.hidden = true;
+  $("#v-novideo").hidden = false;
+});
 function renderVersionBar(a) {
   const bar = $("#v-version");
   const v = state.viewing && state.versions?.find((x) => x.version === state.viewing);
@@ -280,7 +404,7 @@ function viewVersion(n) {
   const v = state.versions?.find((x) => x.version === n);
   if (!a || !v) return;
   state.viewing = n === a.version ? null : n;
-  showContent(localPath(state.viewing ? v.content_url : a.content_url), a.id, state.viewing ?? a.version);
+  showContent(state.viewing ? v : a, a.id);
   renderVersionBar(a);
   renderHistory(a);
 }
@@ -290,9 +414,8 @@ function closeViewer(push = true) {
   state.viewing = null;
   $("#v-version").hidden = true;
   $("#viewer").hidden = true;
-  const frame = $("#v-frame");
-  frame.src = "about:blank";
-  frame.dataset.src = "";
+  clearFrame();
+  clearVideo();
   document.body.style.overflow = "";
   document.title = "Binder";
   if (push) history.pushState({}, "", "/" + location.search);
@@ -320,7 +443,7 @@ function renderPanel(a) {
     <h5>Files</h5>
     <ul class="files">${a.files.map((f) => `<li><span>${esc(f.path)}</span><span>${fmtBytes(f.size)}</span></li>`).join("")}</ul>
     ${canWrite() ? `<div class="panel-actions">
-      <button class="btn" data-act="rethumb">Refresh preview</button>
+      ${isVideo(a) ? "" : `<button class="btn" data-act="rethumb">Refresh preview</button>`}
       <button class="btn danger" data-act="delete">Remove</button>
     </div>` : ""}`;
   if (state.versions) renderHistory(a);
@@ -483,6 +606,7 @@ $("#help-copy").addEventListener("click", () => navigator.clipboard?.writeText($
 document.addEventListener("keydown", (e) => {
   const typing = e.target.matches("input, textarea, select");
   if (!$("#viewer").hidden) {
+    if (document.fullscreenElement) return; // Escape leaves full screen first
     if (e.key === "Escape") { e.preventDefault(); $("#v-back").click(); }
     else if (!typing && e.key === "[") step(-1);
     else if (!typing && e.key === "]") step(1);

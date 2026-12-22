@@ -2,7 +2,7 @@
 
 A small, self-hosted library for the pages your AI agents build.
 
-Agents make a lot of things that are not code: interactive explainers, diagrams, dashboards, quizzes, design options, reports. They are usually one HTML file, sometimes a folder, and they end up scattered across threads, machines, and temp folders. Binder gives them one home. An agent publishes with one HTTP request. Binder files the page by project and kind, keeps every version, and shows it in a sandboxed viewer that you and your team can browse.
+Agents make a lot of things that are not code: interactive explainers, diagrams, dashboards, quizzes, design options, reports, screen recordings. They are usually one HTML file, sometimes a folder, and they end up scattered across threads, machines, and temp folders. Binder gives them one home. An agent publishes with one HTTP request. Binder files the page by project and kind, keeps every version, and shows it in a sandboxed viewer that you and your team can browse.
 
 ![The Binder library, grouped by project](docs/images/library.png)
 
@@ -10,6 +10,7 @@ Agents make a lot of things that are not code: interactive explainers, diagrams,
 
 - **One request to publish.** Any agent that can run `curl` can publish. No SDK, no MCP server, no install on the agent's machine. A drop-in [agent skill](skill/binder/SKILL.md) tells agents how, and every Binder serves the same steps at `/llms.txt`.
 - **Every version kept.** Publishing the same `id` again makes a new version. The history shows who published each one, when, their note, and which files changed. Open any old version, restore it, or download it (one file as itself, several files as a zip).
+- **Video too.** Publish an MP4 or WebM the same way and watch it in the library, with seeking and a preview frame on its card. Uploads go up to 1 GB by default and stream to disk, so a small server can take them.
 - **Find things again.** Group by project, domain, kind, date, or title. Filter, search, and share a filtered view as a link.
 - **Untrusted HTML stays in its box.** Every page runs in a sandboxed, opaque origin. It cannot read Binder, your session, or other pages, and it cannot publish or delete anything.
 - **Small.** One Bun process, one SQLite file, one data folder. No runtime dependencies and no build step.
@@ -54,7 +55,7 @@ Everything is in [docs/self-hosting.md](docs/self-hosting.md).
 `POST /api/artifacts` with `multipart/form-data`:
 
 - `meta`: JSON with `title`, and optionally `id` (a stable slug; reuse it for a new version), `note`, `summary`, `project`, `domain`, `kind`, `tags`, `source_url` (http or https), `published_at`, `agent`, `host`, `entry`.
-- `file`: one part per file. A single HTML file becomes `index.html`. For a folder, set each part's filename to its relative path.
+- `file`: one part per file. A single HTML file becomes `index.html`. For a folder, set each part's filename to its relative path. A video file opens in Binder's player. One publish may hold up to 1 GB ([`BINDER_MAX_UPLOAD_MB`](docs/self-hosting.md#configuration)).
 - Headers: `X-Binder: 1` on every write, and `Authorization: Bearer <token>` unless a trusted proxy identifies you or sign-in is off (`BINDER_AUTH=none`).
 
 The response includes `url` (the viewer link), `version`, and `content_url` (a signed link to this version's files).

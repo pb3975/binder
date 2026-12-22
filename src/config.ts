@@ -16,6 +16,8 @@ export type Config = {
   auth: AuthConfig;
   /** Where version files and previews live. The database always stays in `dataDir`. */
   storage: StorageConfig;
+  /** The most bytes one publish may hold, all files together. */
+  maxUploadBytes: number;
   /** The key that signs content URLs and sessions, from BINDER_SECRET_KEY. Null means data/secret.key. */
   secretKey: Buffer | null;
   /** Litestream's control socket (BINDER_LITESTREAM_SOCKET). Used, and required, only with S3 storage. */
@@ -86,6 +88,11 @@ export const DEFAULT_PREVIEW_HOSTS = [
   "fonts.googleapis.com", "fonts.gstatic.com",
 ];
 
+/** BINDER_MAX_UPLOAD_MB when unset: room for a long screen recording. Uploads go to disk, not memory. */
+export const DEFAULT_MAX_UPLOAD_MB = 1024;
+/** A download of several files is a zip without ZIP64, whose offsets end at 4096 MB; this leaves room for its headers. */
+const MAX_UPLOAD_MB_LIMIT = 4000;
+
 const list = (s: string | undefined) => (s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 const AUTH_MODES: AuthMode[] = ["token", "none", "header", "oidc"];
 
@@ -119,6 +126,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const trustedProxies = env.BINDER_TRUSTED_PROXIES ? list(env.BINDER_TRUSTED_PROXIES) : ["127.0.0.1", "::1"];
   for (const p of trustedProxies) if (!parseAddress(p)) throw new Error(`BINDER_TRUSTED_PROXIES: not an IP or IPv4 CIDR: ${p}`);
 
+  const maxUploadMb = env.BINDER_MAX_UPLOAD_MB?.trim() ? Number(env.BINDER_MAX_UPLOAD_MB) : DEFAULT_MAX_UPLOAD_MB;
+  if (!Number.isInteger(maxUploadMb) || maxUploadMb < 1 || maxUploadMb > MAX_UPLOAD_MB_LIMIT)
+    throw new Error(`BINDER_MAX_UPLOAD_MB must be a whole number from 1 to ${MAX_UPLOAD_MB_LIMIT}, not ${env.BINDER_MAX_UPLOAD_MB}`);
+
   const storage = storageConfig(env);
   const secretKey = env.BINDER_SECRET_KEY ? secretKeyFrom(env.BINDER_SECRET_KEY) : null;
   // The task's disk is gone after every restart, so a generated key would end every session and link.
@@ -138,6 +149,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     previewHosts,
     auth: loadAuth(env, publicUrl, trustedProxies),
     storage,
+    maxUploadBytes: maxUploadMb * 1024 * 1024,
     secretKey,
     litestreamSocket,
   };

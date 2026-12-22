@@ -63,7 +63,17 @@ With `BINDER_STORAGE=s3://<bucket>/<prefix>`, version files and previews live in
 - **One writer.** Binder must be the only process using a prefix. Two Binders on one prefix would each replicate their own database over the other. Version files are written with `If-None-Match: *`, so a second writer fails loudly before it can overwrite one.
 - **Credentials** come from the standard AWS variables, or from the ECS container endpoint (task role), refreshed before they expire.
 
-Content-addressed storage (one blob per unique file) would remove duplicate bytes between versions. It was rejected for now: artifacts are small, and a plain folder per version keeps relative links working, keeps previews simple, and keeps the data folder readable by a person.
+### Large files
+
+A screen recording can be hundreds of megabytes, and Binder should still run on a 256 MB machine. So no request holds a whole large file in memory.
+
+- **Upload.** `src/multipart.ts` parses the request as it arrives and writes each file to `tmp/`, hashed on the way. The publish request is the same as before (invariant 1). `Request.formData()` was replaced because it holds the whole body: 1.1 GB of memory for a 1 GB upload, against about 80 MB now (measured with 0.5 GB). Local storage then moves the files into place. A refused or broken upload removes its scratch folder.
+- **Playback.** `/c/` answers one byte range per request (`206`, or `416` past the end), with the same sandbox headers as the whole file. Players need ranges to seek, and Safari plays nothing without them.
+- **S3.** Binder reads and sends 8 MB pieces, and stays the only thing a browser talks to. The upload is still one conditional PUT, so the one-writer check holds. It is sent as a stream with a length, because Bun's `fetch` reads a file body fully into memory over https (2 GB for a 1 GB file).
+- **Download.** In a zip, files over 16 MB are stored without compression and streamed.
+- **Limits.** `BINDER_MAX_UPLOAD_MB` caps one publish. JSON bodies stop at 1 MB, so only an authenticated publish can be large.
+
+Content-addressed storage (one blob per unique file) would remove duplicate bytes between versions. It was rejected for now: a plain folder per version keeps relative links working, keeps previews simple, and keeps the data folder readable by a person.
 
 ## Serving untrusted HTML
 
@@ -85,6 +95,8 @@ Artifact files are served only from capability URLs:
 
 **Why not a separate content origin.** A second hostname (like `githubusercontent.com`) is the strongest isolation, but every self-hoster would need a second DNS name and TLS certificate. The opaque origin from CSP `sandbox` gives the same read isolation in current browsers. Capability URLs make a separate origin a configuration change later.
 
+**Video files play in the UI itself,** in a `<video>` element outside the sandboxed frame. This is the same trust Binder already gives images on cards: a media file is decoded and cannot run script, and it is still loaded from its signed `/c/` URL with `nosniff`. The native player gives seeking, full screen, and keyboard control, which the frame would not. A page that embeds a video still runs in the sandbox.
+
 **Writes from artifacts.** A sandboxed page can still send simple requests to Binder. Every write requires the `X-Binder: 1` header. A cross-origin page can send a custom header only after a CORS preflight, and Binder never approves one. Session cookies are `SameSite=Strict`, and an opaque origin is never same-site, so its requests carry no session at all.
 
 **The UI shell.** Binder's own pages carry a strict CSP: only Binder's scripts run, only Binder's content is framed, and Binder cannot be framed. Publisher metadata is rendered as text, and `source_url` must be http or https, so a details link can never run script. A browser test publishes hostile metadata and checks that no script runs and no CSP rule fires.
@@ -92,6 +104,8 @@ Artifact files are served only from capability URLs:
 ## Previews
 
 Previews are off unless you choose the `full` image. Both reviews flagged the same risk: Chromium runs without its own process sandbox (an unprivileged container cannot give it one), so a Chromium bug in publisher HTML would reach the container's user and the data folder. Publishers are authenticated, but their agents may copy content from anywhere. The `slim` image shows a generated cover instead.
+
+Videos need no Chromium. The UI reads one frame by byte range when a card scrolls into view and draws it, two at a time, so video cards have a preview in both images.
 
 When previews are on, these layers keep a page from capturing anything it should not see:
 

@@ -1,11 +1,11 @@
 ---
 name: binder
-description: Publish a canvas artifact (an interactive HTML explainer, diagram, dashboard, quiz, report, design gallery, or any other page an agent built) to a Binder library. Use only when the user explicitly asks to put something in the binder, for example "put it in the binder", "add this to the binder", or "binder it".
+description: Publish a canvas artifact (an interactive HTML explainer, diagram, dashboard, quiz, report, design gallery, or any other page an agent built) or a video (such as a screen recording) to a Binder library. Use only when the user explicitly asks to put something in the binder, for example "put it in the binder", "add this to the binder", or "binder it".
 ---
 
 # Binder
 
-Binder is a self-hosted library of agent-built pages. It files each page by project, kind, and date, keeps every version, and serves pages in a sandbox. This skill publishes to the Binder at `$BINDER_URL`.
+Binder is a self-hosted library of agent-built pages and videos. It files each one by project, kind, and date, keeps every version, serves pages in a sandbox, and plays videos. This skill publishes to the Binder at `$BINDER_URL`.
 
 ## Setup (once per machine)
 
@@ -43,7 +43,7 @@ Never print the token, paste it into an artifact, or pass it on a command line t
 
    - `id`: a stable kebab-case slug. Publishing the same `id` again makes a new version; old versions stay readable. Leave it out only for a one-off.
    - `project`: the repository or product name in kebab case. Reuse an existing one when it fits (see "Look up projects").
-   - `kind`: for example `explainer`, `whitepaper`, `diagram`, `dashboard`, `quiz`, `report`, `design`, `plan`, `prototype`, `deck`.
+   - `kind`: for example `explainer`, `whitepaper`, `diagram`, `dashboard`, `quiz`, `report`, `design`, `plan`, `prototype`, `deck`, `video`.
    - `note`: one line on what changed. It shows in the version history.
    - Optional: `domain`, `tags` (two to five), `source_url` (http or https only), `published_at` (a date), `host`, `entry` (the entry file of a folder).
 3. Publish. One HTML file becomes `index.html`:
@@ -62,7 +62,21 @@ Never print the token, paste it into an artifact, or pass it on a command line t
         -F 'meta=<../meta.json' "${args[@]}"
    ```
 
+   A video is one file too: `-F 'file=@demo.mp4'`. See "Videos".
+
 4. Read `url` and `version` from the JSON response. Give the user the `url`.
+
+## Videos
+
+- Publish MP4 (H.264 video, AAC audio) or WebM. Binder does not convert videos, and other formats may not play in every browser. To convert one, such as a `.mov` screen recording:
+
+  ```sh
+  ffmpeg -i in.mov -c:v libx264 -crf 23 -pix_fmt yuv420p -c:a aac -movflags +faststart demo.mp4
+  ```
+
+  `+faststart` puts the index first, so playback starts at once.
+- Set `kind` to `video`. For a video inside a page, send the page and the video as a folder and use `<video controls src="demo.mp4">`.
+- Watch the recording before you publish it. Screens show things such as tokens, email addresses, and private tabs.
 
 ## Look up projects
 
@@ -85,4 +99,5 @@ This saves `<id>-v<n>.html` for a one-file artifact, or `<id>-v<n>.zip` with a t
 - `403`: the token is read-only, the `X-Binder: 1` header is missing, or your proxy login is not on the Binder's allowlist.
 - `421`: the Binder has sign-in off and answers only on `localhost`. Use the address the user gave you, such as `http://localhost:8480`.
 - `400`: the response's `error` names the problem (bad `meta` JSON, no `file`, an unsafe path, or a `source_url` that is not http or https).
-- `413`: the artifact is over 64 MB. Compress media or link to it.
+- `413`: the artifact is over this Binder's limit (1 GB unless its owner changed it). The `error` names the limit. Compress the video. If the answer is not JSON, a proxy in front of Binder refused it.
+- `507`: the server's disk is full. Tell the user.

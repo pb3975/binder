@@ -98,6 +98,14 @@
     <div class="v-version" id="v-version" hidden></div>
     <div class="viewer-body">
       <iframe id="v-frame" title="Artifact" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerpolicy="no-referrer"></iframe>
+      <div class="v-stage" id="v-stage" hidden>
+        <video id="v-video" controls playsinline preload="metadata"></video>
+        <div class="v-novideo" id="v-novideo" role="alert" hidden>
+          <h2>This browser cannot play this video</h2>
+          <p>Its format may not be supported here. MP4 (H.264) and WebM play in every current browser.</p>
+          <a class="btn primary" id="v-novideo-download" download>Download the video</a>
+        </div>
+      </div>
       <aside class="v-panel" id="v-panel" hidden></aside>
     </div>
   </section>

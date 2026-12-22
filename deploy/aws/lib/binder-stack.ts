@@ -75,7 +75,7 @@ export class BinderStack extends cdk.Stack {
       internetFacing: config.internetFacing,
       vpcSubnets: config.internetFacing ? { subnetType: ec2.SubnetType.PUBLIC } : subnets,
       securityGroup: albSg,
-      // 64 MB uploads from a slow link need more than the default 60 seconds.
+      // After a large upload arrives, storing it in S3 can take longer than the default 60 seconds.
       idleTimeout: cdk.Duration.minutes(5),
       dropInvalidHeaderFields: true,
     });

@@ -37,7 +37,7 @@ scripts/e2e-oidc.sh              # signs in through a real Keycloak (quay.io/key
 
 `scripts/e2e-oidc.sh` starts Keycloak and the `full` image on one Docker network. Chromium runs inside the Binder container, so Binder and the browser both reach Keycloak as `http://keycloak:8080`. The realm, users, and client secret in `test/e2e/keycloak-realm.json` are synthetic. Unit tests for OIDC (`test/oidc.test.ts`) use a fake provider with real RS256, PS256, and ES256 keys, and need no network.
 
-CI runs all of these, plus an arm64 build once the repo is public (`.github/workflows/ci.yml`). Pushing a `v*` tag publishes a release; see [releasing.md](releasing.md). The e2e run checks publish, view, and history, and two security properties in a real browser: previews cannot reach internal http services, and an artifact in the viewer cannot read or change Binder.
+CI runs all of these, plus an arm64 build once the repo is public (`.github/workflows/ci.yml`). Pushing a `v*` tag publishes a release; see [releasing.md](releasing.md). The e2e run checks publish, view, history, and video playback (`test/e2e/video.ts`, with the synthetic `clip.mp4`), and two security properties in a real browser: previews cannot reach internal http services, and an artifact in the viewer cannot read or change Binder.
 
 ## Landing page (`site/`)
 
@@ -101,7 +101,7 @@ Merging to `main` does not deploy Binder. It publishes the landing page when sit
 - `secret.key` — the key that signs content URLs. Created on first start, mode 0600. Deleting it only expires open links.
 - `versions/<id>/<n>/` — the files of each version, never changed after publish.
 - `thumbs/<id>.png` — 640x400 previews of the current version.
-- `tmp/` — staged uploads, cleared on start.
+- `tmp/` — uploads while they arrive, up to `BINDER_MAX_UPLOAD_MB` each. Cleared on start.
 - `trash/` — files from schema v1 and orphaned folders. Binder never reads it.
 
 With S3 storage, `/data` holds only `binder.sqlite` (restored by Litestream at start) and `tmp/`. `versions/` and `thumbs/` are keys in the bucket under the prefix, the Litestream replica is under `<prefix>/db/`, and the signing key comes from `BINDER_SECRET_KEY`.

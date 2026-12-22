@@ -2,6 +2,7 @@
 // Keys are the same on both: versions/<id>/<n>/<path> and thumbs/<id>.png.
 // The SQLite database is not here. It always stays on local disk (see docs/design.md, "Storage").
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { credentialProvider, s3Clients, type Credentials } from "./aws";
 import type { StorageConfig } from "./config";
@@ -11,7 +12,11 @@ export const thumbKey = (id: string) => `thumbs/${id}.png`;
 /** The content type for a stored path, from its extension. Both backends use it, so headers match. */
 export const typeOf = (path: string) => Bun.file(path).type;
 
-export type NewFile = { path: string; data: Blob | Uint8Array };
+/** `staged` is a file on local disk that the backend may move; an upload of any size arrives that way. */
+export type NewFile = { path: string; data: Blob | Uint8Array } | { path: string; staged: string };
+
+/** Files are read from S3, and sent to it, in pieces of this size, so memory does not grow with the file. */
+export const CHUNK = 8 * 1024 * 1024;
 
 /** How a backend records a new version once its files are in place. Both calls are synchronous. */
 export type Ledger = {
@@ -29,6 +34,13 @@ export interface Storage {
    * answers with a redirect to a presigned URL, which would drop Binder's sandbox headers.
    */
   read(key: string): Promise<Blob | null>;
+  /**
+   * Bytes `start` to `end` (not including `end`) of a stored file, ready for a Response, or null when it
+   * is missing. Use this instead of `read` for files of any size: at most one CHUNK is in memory.
+   */
+  open(key: string, start: number, end: number): Promise<Blob | Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array> | null>;
+  /** Copies a stored file of `size` bytes to a local path. False when it is missing. */
+  copyOut(key: string, path: string, size: number): Promise<boolean>;
   write(key: string, data: Blob | Uint8Array): Promise<void>;
   /** Removes one key. Only for derived data (previews); version files are never deleted. */
   delete(key: string): Promise<void>;
@@ -54,6 +66,17 @@ export function localStorage(dataDir: string): Storage {
       const f = Bun.file(full(key));
       return (await f.exists()) ? f : null;
     },
+    async open(key, start, end) {
+      const f = Bun.file(full(key));
+      if (!(await f.exists())) return null;
+      return start === 0 && end >= f.size ? f : f.slice(start, end);
+    },
+    async copyOut(key, path) {
+      const f = Bun.file(full(key));
+      if (!(await f.exists())) return false;
+      await Bun.write(path, f);
+      return true;
+    },
     async write(key, data) {
       await Bun.write(full(key), data);
     },
@@ -63,7 +86,14 @@ export function localStorage(dataDir: string): Storage {
     async addVersion(id, files, ledger) {
       const staging = join(dataDir, "tmp", crypto.randomUUID());
       try {
-        for (const f of files) await Bun.write(join(staging, f.path), f.data);
+        for (const f of files) {
+          const to = join(staging, f.path);
+          if ("data" in f) await Bun.write(to, f.data);
+          else {
+            mkdirSync(dirname(to), { recursive: true });
+            renameSync(f.staged, to); // same disk: uploads are staged under the data folder too
+          }
+        }
         // No await from here on: the number and the rename happen in one synchronous step.
         const n = ledger.next();
         ledger.commit(n, () => {
@@ -80,6 +110,23 @@ export function localStorage(dataDir: string): Storage {
     },
     async check() {},
   };
+}
+
+/** A stream of bytes `start` to `end`, read one CHUNK at a time as the receiver takes them. */
+function chunks(start: number, end: number, piece: (from: number, to: number) => Promise<Uint8Array>): ReadableStream<Uint8Array> {
+  let at = start;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(c) {
+        const b = await piece(at, Math.min(at + CHUNK, end));
+        if (!b.length) throw new Error("a stored file is shorter than its recorded size");
+        at += b.length;
+        c.enqueue(b);
+        if (at >= end) c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 const UPLOADS_AT_ONCE = 4;
@@ -99,11 +146,21 @@ export function s3Storage(cfg: Extract<StorageConfig, { kind: "s3" }>, credentia
    * are written this way, so a second Binder on the same prefix fails loudly instead of overwriting them.
    * Bun.S3Client cannot send that header, so this signs a short-lived URL and sends the PUT itself.
    */
-  const putNew = async (key: string, data: Blob | Uint8Array) => {
+  const putNew = async (key: string, f: NewFile) => {
     const type = typeOf(key) || "application/octet-stream";
     for (let attempt = 1; ; attempt++) {
       const url = (await client()).presign(full(key), { method: "PUT", expiresIn: 300 });
-      const r = await fetch(url, { method: "PUT", body: data as BodyInit, headers: { "if-none-match": "*", "content-type": type } });
+      const headers: Record<string, string> = { "if-none-match": "*", "content-type": type };
+      let body: BodyInit;
+      if ("data" in f) body = f.data as BodyInit;
+      else {
+        // Pulled a piece at a time. Given the file itself, Bun's fetch reads all of it into memory over
+        // https (measured with Bun 1.4.2: 2 GB for a 1 GB file; 71 MB this way). S3 needs the length.
+        const file = Bun.file(f.staged);
+        headers["content-length"] = String(file.size);
+        body = file.size ? chunks(0, file.size, (start, end) => file.slice(start, end).bytes()) : new Uint8Array();
+      }
+      const r = await fetch(url, { method: "PUT", body, headers });
       if (r.ok) return;
       const detail = (await r.text()).slice(0, 200);
       // 412: the object exists, so someone else wrote this version's file.
@@ -125,12 +182,36 @@ export function s3Storage(cfg: Extract<StorageConfig, { kind: "s3" }>, credentia
     location: `s3://${cfg.bucket}/${cfg.prefix}`,
     async read(key) {
       try {
-        // Whole files (64 MB at most per artifact), so a missing or failed read is known before any header is sent.
+        // The whole file, so a missing or failed read is known before any header is sent. Large files use `open`.
         return new Blob([await (await client()).file(full(key)).bytes()]);
       } catch (e) {
         if ((e as { code?: string }).code === "NoSuchKey") return null;
         throw e;
       }
+    },
+    async open(key, start, end) {
+      if (end <= start) return this.read(key); // an empty file has no byte range to ask for
+      const piece = async (from: number, to: number) => (await client()).file(full(key)).slice(from, to).bytes();
+      try {
+        // The first piece is read before any header is sent, so a missing file is still a 404.
+        const first = (await piece(start, Math.min(start + CHUNK, end))) as Uint8Array<ArrayBuffer>;
+        return end - start <= CHUNK ? first : chunks(start, end, async (from, to) => (from === start ? first : piece(from, to)));
+      } catch (e) {
+        if ((e as { code?: string }).code === "NoSuchKey") return null;
+        throw e;
+      }
+    },
+    async copyOut(key, path, size) {
+      const body = await this.open(key, 0, size);
+      if (!body) return false;
+      const out = await open(path, "w");
+      try {
+        if (body instanceof ReadableStream) for await (const chunk of body) await out.writeFile(chunk);
+        else await out.writeFile(body instanceof Blob ? await body.bytes() : body);
+      } finally {
+        await out.close();
+      }
+      return true;
     },
     write: put,
     async delete(key) {
@@ -150,7 +231,7 @@ export function s3Storage(cfg: Extract<StorageConfig, { kind: "s3" }>, credentia
         const batch = await Promise.allSettled(
           files.slice(i, i + UPLOADS_AT_ONCE).map(async (f) => {
             const key = versionKey(id, n, f.path);
-            await putNew(key, f.data);
+            await putNew(key, f);
             done.push(key);
           }),
         );
