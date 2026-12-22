@@ -5,14 +5,14 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Binder: a self-hosted library for the pages your AI agents build</title>
-  <meta name="description" content="Binder is a small, self-hosted server for the HTML pages your AI agents build. Agents publish with one curl request. Binder files each page by project, keeps every version, and shows it in a sandbox.">
+  <meta name="description" content="Binder is a small, self-hosted server for the HTML pages and videos your AI agents make. Agents publish with one curl request. Binder files each one by project and keeps every version. Pages open in a sandbox.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://pb3975.github.io/binder/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Binder">
   <meta property="og:title" content="Binder: a self-hosted library for the pages your AI agents build">
-  <meta property="og:description" content="Agents publish with one curl request. Binder files each page by project, keeps every version, and shows it in a sandbox.">
+  <meta property="og:description" content="Agents publish pages and videos with one curl request. Binder files each one by project and keeps every version. Pages open in a sandbox.">
   <meta property="og:url" content="https://pb3975.github.io/binder/">
   <meta property="og:image" content="https://pb3975.github.io/binder/images/library.png">
   <meta property="og:image:width" content="1440">
@@ -43,6 +43,7 @@
   <nav class="index-tabs" aria-label="Sections">
     <a href="#publish" class="hue-publish">Publish</a>
     <a href="#history" class="hue-history">History</a>
+    <a href="#video" class="hue-video">Video</a>
     <a href="#sandbox" class="hue-sandbox">Sandbox</a>
     <a href="#teams" class="hue-teams">Teams</a>
     <a href="#small" class="hue-small">Small</a>
@@ -55,7 +56,7 @@
         <div class="hero-text">
           <h1 id="hero-title">A library for the pages your agents build.</h1>
           <div class="hero-side">
-            <p class="lead">Agents make explainers, diagrams, dashboards, and reports. Most end up lost in a thread or a temp folder. Binder is a small, <span class="nowrap">self-hosted</span> server that files them by project, keeps every version, and shows each one in a sandbox.</p>
+            <p class="lead">Agents make explainers, diagrams, dashboards, and screen recordings. Most end up lost in a thread or a temp folder. Binder is a small, <span class="nowrap">self-hosted</span> server that files them by project, keeps every version, and opens every page in a sandbox.</p>
             <div class="actions">
               <a class="button" href="#start">Quick start</a>
               <a class="text-link" href="https://github.com/pb3975/binder">Source on GitHub</a>
@@ -83,7 +84,7 @@
         </div>
         <div class="points">
           <p><strong>Teach an agent once.</strong> Copy the <a href="https://github.com/pb3975/binder/tree/main/skill/binder">skill folder</a> into the agent's skills directory, or tell the agent to read <code>/llms.txt</code> on your Binder. Both give the same steps.</p>
-          <p><strong>One file or a folder.</strong> A single HTML file becomes <code>index.html</code>. For a folder, send one part per file, and relative links keep working.</p>
+          <p><strong>One file or a folder.</strong> A single HTML file becomes <code>index.html</code>. For a folder, send one part per file, and relative links keep working. A video is one file too.</p>
         </div>
         <div class="object span">
           <div class="code">
@@ -149,6 +150,25 @@ curl -fsS "$BINDER_URL/api/artifacts" -H 'X-Binder: 1' -H "Authorization: Bearer
             <p class="sr-only" id="vm-status" aria-live="polite"></p>
           </div>
           <figcaption>A model of the viewer with demo data. Choose a version.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="band hue-video" id="video" aria-labelledby="video-title">
+      <div class="wrap cols">
+        <div class="prose">
+          <h2 id="video-title"><span class="tab" aria-hidden="true"></span>Recordings play here too.</h2>
+          <p>An agent can record its screen to show that a change works. Publish the MP4 or WebM with the same request, then watch it in the library. It gets a preview, a link, and a version history, like any page.</p>
+          <p>Uploads go up to <span data-claim="1 GB">1 GB</span> by default and stream to disk, so a small server can take them. Binder does not convert videos.</p>
+        </div>
+        <figure class="object">
+          <div class="frame">
+            <picture>
+              <source srcset="images/video-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="images/video.png" width="1600" height="1016" alt="A screen recording open in Binder. A bar above it has the title, project, and buttons to copy the link, download, and show details. The recording shows a checkout form, with play, seek, and full screen controls below.">
+            </picture>
+          </div>
+          <figcaption>A screen recording in Binder's player. Demo data.</figcaption>
         </figure>
       </div>
     </section>

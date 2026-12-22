@@ -4,17 +4,29 @@ All notable changes to Binder are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+Binder now stores and plays videos.
+
+### Upgrading from 0.2
+
+- The upload limit is now 1 GB, up from 64 MB. Set `BINDER_MAX_UPLOAD_MB=64` to keep the old limit.
+- A proxy in front of Binder may have its own upload limit. Raise it there too if large videos fail with `413`.
+- Uploads are staged in the data folder, and Binder keeps every version. On a small volume, such as the 1 GB one in the Fly.io example, set `BINDER_MAX_UPLOAD_MB` lower.
+- Copy `skill/binder/` to your agents again, so they know about video and the new limit. `/llms.txt` updates itself.
+- The database schema does not change.
+
 ### Added
 
-- Videos. Publish an MP4, WebM, or MOV file with the same request, and Binder plays it in the viewer, with seeking and full screen. Its card shows a frame and the length, in both images. Playback also works for a video inside a multi-file page. Binder does not convert videos; a file the browser cannot play offers a download.
+- Videos. Publish an MP4, WebM, or MOV file with the same request, and Binder plays it in the viewer, with seeking and full screen. Its card shows a frame and the length, in both images. Playback also works for a video inside a multi-file page. Binder does not convert videos; a file the browser cannot play offers a download. MP4 and WebM are the safe choices; MOV plays only in some browsers. With S3 storage, seeking works in Chromium and Firefox. GNOME Web cannot seek past the first 8 MB, and Safari is untested.
 - `BINDER_MAX_UPLOAD_MB` sets the most one publish may hold.
 - `/c/` and one-file downloads answer `Range` requests, on local and S3 storage.
 - A landing page at <https://pb3975.github.io/binder/>, built from `site/` by `scripts/build-site.sh` and deployed by `.github/workflows/pages.yml` when its files change on `main`. It loads nothing from another origin. CI checks that its commands match `README.md` and that it works in Chrome at phone and desktop widths, in light and dark.
-- `docs/images/library-dark.png`, the library in dark mode, from the same e2e run as `library.png`.
+- `docs/images/library-dark.png`, the library in dark mode, from the same e2e run as `library.png`, and `docs/images/video.png` and `video-dark.png`, the player with a synthetic recording.
 
 ### Changed
 
-- The upload limit is 1 GB by default. It was 64 MB. Set `BINDER_MAX_UPLOAD_MB=64` to keep the old limit.
+- The upload limit is 1 GB by default. It was 64 MB.
 - Uploads stream to disk instead of memory, and S3 storage reads and writes large files in pieces, so memory use no longer grows with file size.
 - When a publish has no HTML file, a video in it becomes the entry before other files.
 
@@ -79,6 +91,7 @@ First public release. It adds single sign-on, S3 storage, and an AWS quick start
 
 Initial private version: one library of agent-built pages behind Tailscale, with previews, filters, and a publish API.
 
-[Unreleased]: https://github.com/pb3975/binder/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/pb3975/binder/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/pb3975/binder/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/pb3975/binder/releases/tag/v0.2.0
 [0.1.0]: https://github.com/pb3975/binder

@@ -15,7 +15,7 @@ if [ -n "$(ls -A "$out")" ] && [ ! -e "$out/.nojekyll" ]; then
 fi
 
 # The screenshots the page uses. Add one here when the page shows a new one.
-images=(library.png library-dark.png)
+images=(library.png library-dark.png video.png video-dark.png)
 
 rm -rf "${out:?}"/* "$out/.nojekyll"
 cp "$root"/site/* "$out/"

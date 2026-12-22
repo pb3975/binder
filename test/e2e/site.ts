@@ -116,6 +116,9 @@ for (const [width, height] of [[1280, 800], [390, 844]] as const) {
         `(() => { const i = document.querySelector(".shot img"); return { w: i.naturalWidth, src: i.currentSrc }; })()`);
       const want = dark ? "images/library-dark.png" : "images/library.png";
       check(`${tag}: hero screenshot loaded for the scheme`, hero.w > 0 && hero.src.endsWith(want), JSON.stringify(hero));
+      const video = await b.evaluate<{ w: number; src: string }>(
+        `(() => { const i = document.querySelector("#video img"); return { w: i.naturalWidth, src: i.currentSrc }; })()`);
+      check(`${tag}: player screenshot loaded for the scheme`, video.w > 0 && video.src.endsWith(dark ? "images/video-dark.png" : "images/video.png"), JSON.stringify(video));
       const lines = await b.evaluate<number>(
         `(() => { const h = document.querySelector("h1"); return Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight)); })()`);
       check(`${tag}: the headline breaks into 2 or 3 lines`, lines >= 2 && lines <= 3, String(lines));
