@@ -78,7 +78,8 @@ export async function receiveUpload(req: Request, dir: string, limit: number): P
     for (const h of handles) await h.close();
   }
   return {
-    meta: metaSeen ? Buffer.concat(meta).toString("utf8") : null,
+    // TextDecoder drops a byte order mark, which some Windows tools write and JSON.parse refuses.
+    meta: metaSeen ? new TextDecoder().decode(Buffer.concat(meta)) : null,
     files: files.map(({ hash, ...f }) => ({ ...f, sha256: hash.digest("hex") })),
   };
 }

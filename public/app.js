@@ -51,8 +51,12 @@ const expiresAt = (url) => { const m = /\/c\/[\w-]+\/\d+\/r?(\d+)\./.exec(url ??
 const stale = (url) => expiresAt(url) - Date.now() < 30 * 60_000;
 async function refreshIfStale() {
   if (!state.all.some((a) => stale(a.content_url)) && !state.versions?.some((v) => stale(v.content_url))) return false;
-  state.all = (await api("GET", "/api/artifacts")).artifacts;
-  state.versions = null;
+  const id = state.versions && state.current;
+  const [all, history] = await Promise.all([api("GET", "/api/artifacts"), id && api("GET", `/api/artifacts/${id}/versions`).catch(() => null)]);
+  state.all = all.artifacts;
+  // Keep the open history, with fresh URLs, so an old version on screen stays on screen.
+  if (state.current === id || !history) state.versions = history ? history.versions : null;
+  if (!state.versions) state.viewing = null;
   return true;
 }
 // Whether an artifact or one of its versions opens on a video file.
@@ -219,6 +223,8 @@ async function showPoster(thumb) {
   const key = `${a.id}@${a.version}`;
   if (!posters.has(key)) posters.set(key, capturePoster(localPath(a.content_url)));
   const p = await posters.get(key);
+  // A failure may be a moment without network. Forget it soon, so a later look at the library tries again.
+  if (!p) setTimeout(() => posters.delete(key), 30_000);
   if (!p || !thumb.isConnected) return;
   const img = new Image();
   img.alt = "";
@@ -324,6 +330,7 @@ function openViewer(id, push = true, refreshed = false) {
   const idx = state.visible.findIndex((x) => x.id === id);
   $("#v-prev").disabled = idx <= 0;
   $("#v-next").disabled = idx < 0 || idx >= state.visible.length - 1;
+  renderVersionBar(a);
   renderPanel(a);
   if (push) history.pushState({ viewer: true }, "", `/a/${id}${location.search}`);
 }
@@ -354,8 +361,10 @@ function showVideo(src, key, file) {
   const v = $("#v-video");
   // The same version again, under a fresh signed URL: leave playback alone while the old URL still works.
   const same = v.dataset.key === key;
-  if (same && (v.dataset.src === src || !stale(v.dataset.src))) return;
-  const resume = same && { at: v.currentTime, playing: !v.paused };
+  const failed = !$("#v-novideo").hidden;
+  if (same && !failed && (v.dataset.src === src || !stale(v.dataset.src))) return;
+  const resume = same && { at: v.currentTime, playing: v.dataset.playing === "1" };
+  v.dataset.playing = "";
   v.dataset.key = key;
   v.dataset.src = src;
   v.hidden = false;
@@ -375,6 +384,9 @@ function clearVideo() {
   v.removeAttribute("src");
   v.load(); // stops the download
 }
+// Whether the reader wants it playing. An error also pauses the video; that pause does not count.
+$("#v-video").addEventListener("play", (e) => { e.target.dataset.playing = "1"; });
+$("#v-video").addEventListener("pause", (e) => { if (!e.target.error) e.target.dataset.playing = ""; });
 $("#v-video").addEventListener("error", async (e) => {
   const v = e.target;
   const failed = v.dataset.src;
@@ -383,13 +395,22 @@ $("#v-video").addEventListener("error", async (e) => {
     // The signed URL ran out during playback. Get a new one and go on from the same place.
     await refreshIfStale().catch((err) => toast(err.message));
     if (v.dataset.src !== failed) return; // closed, or another video, while waiting
-    state.viewing = null;
     openViewer(state.current, false, true);
     if (v.dataset.src !== failed) return;
   }
+  // The same error covers a bad format and a server that does not answer, so ask for one byte.
+  const reachable = await fetch(failed, { headers: { range: "bytes=0-0" } }).then((r) => r.ok, () => false);
+  if (v.dataset.src !== failed) return;
+  $("#v-novideo-title").textContent = reachable ? "This browser cannot play this video" : "The video stopped loading";
+  $("#v-novideo-text").textContent = reachable
+    ? "Its format may not be supported here. MP4 (H.264) and WebM play in every current browser."
+    : "Binder did not answer. Check your connection, then try again.";
+  $("#v-novideo-download").hidden = !reachable;
+  $("#v-novideo-retry").hidden = reachable;
   v.hidden = true;
   $("#v-novideo").hidden = false;
 });
+$("#v-novideo-retry").addEventListener("click", () => openViewer(state.current, false));
 function renderVersionBar(a) {
   const bar = $("#v-version");
   const v = state.viewing && state.versions?.find((x) => x.version === state.viewing);
@@ -621,7 +642,7 @@ document.addEventListener("visibilitychange", () => {
   refreshIfStale().then((changed) => {
     if (!changed) return;
     render();
-    if (state.current) { state.viewing = null; openViewer(state.current, false, true); }
+    if (state.current) openViewer(state.current, false, true);
   }, () => {});
 });
 window.addEventListener("popstate", () => {

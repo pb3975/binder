@@ -104,6 +104,7 @@ async function readJson(req: Request): Promise<Record<string, unknown>> {
 
 /** Bun closes a connection that is quiet for this long. Seconds; 0 means never. */
 type SetIdleTimeout = (seconds: number) => void;
+const DEFAULT_IDLE = 10;
 /** Bun's largest value: a slow client gets four minutes between bytes, not the default ten seconds. */
 const SLOW_CLIENT = 255;
 
@@ -365,11 +366,13 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
    * A stored file, or the one byte range the request asks for. Null when it is missing. Both storage
    * backends answer the same way, and neither holds a large file in memory.
    */
-  async function sendFile(req: Request, key: string, size: number, headers: Record<string, string>): Promise<Response | null> {
-    // If-Range names a validator. Binder sends none, so it can never match: send the whole file.
-    const range = req.headers.has("if-range") ? null : parseRange(req.headers.get("range"), size);
+  async function sendFile(req: Request, key: string, size: number, headers: Record<string, string>, maxRange = Infinity): Promise<Response | null> {
+    // If-Range needs no check: a version's files never change, so any range is a range of the same file.
+    const range = parseRange(req.headers.get("range"), size);
     if (range === "unsatisfiable")
       return new Response(null, { status: 416, headers: { ...headers, "accept-ranges": "bytes", "content-range": `bytes */${size}` } });
+    // A server may answer with less than the range asked for; a player then asks for the rest (RFC 9110, 15.3.7).
+    if (range) range.end = Math.min(range.end, range.start + maxRange);
     const body = await storage.open(key, range?.start ?? 0, range?.end ?? size);
     if (!body) return null;
     return new Response(body, {
@@ -454,7 +457,7 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
       "x-content-type-options": "nosniff",
       "cache-control": "private, max-age=3600", // a version never changes; the URL rotates hourly
       "referrer-policy": "no-referrer",
-    });
+    }, storage.maxRange);
     return res ?? new Response("not found", { status: 404 });
   }
 
@@ -597,8 +600,12 @@ export function createApp(cfg: Config, opts: { now?: () => number; storage?: Sto
     if (isWrite && who.scope !== "write") return fail(403, "this identity can read but not write");
     // Decided here, after the router decoded the path and the caller may write: every write that reaches a
     // handler waits for the copy, whatever spelling of the URL reached it.
-    const res = await authorized(req, path, method, who, (s) => server?.timeout?.(req, s));
-    return isWrite ? durable(res) : res;
+    const idle: SetIdleTimeout = (seconds) => server?.timeout?.(req, seconds);
+    const res = await authorized(req, path, method, who, idle);
+    if (!isWrite) return res;
+    const answer = await durable(res);
+    idle(DEFAULT_IDLE); // the timeout belongs to the connection, which may stay open after a publish
+    return answer;
   }
 
   /** Routes for an identified caller. Writes here are made durable by the caller, `fetch`. */

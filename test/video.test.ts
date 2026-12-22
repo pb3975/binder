@@ -92,6 +92,21 @@ test("only a publish may be large: a JSON body stops at 1 MB, before or after si
   expect((await fetch(`${b.base}/api/artifacts/demo`, { method: "PATCH", headers: writer, body })).status).toBe(400);
 });
 
+test("a meta file with a byte order mark still publishes", async () => {
+  const body = '--B\r\nContent-Disposition: form-data; name="meta"\r\n\r\n\uFEFF{"title":"From Windows"}\r\n--B\r\nContent-Disposition: form-data; name="file"; filename="a.html"\r\n\r\nx\r\n--B--\r\n';
+  const r = await send(body, { "content-type": "multipart/form-data; boundary=B" });
+  expect(r.status).toBe(201);
+  expect((await r.json()).title).toBe("From Windows");
+});
+
+test("a publish gives a slow client time, then puts the connection's idle timeout back", async () => {
+  const set: number[] = [];
+  const req = () => new Request(`${b.base}/api/artifacts`, { method: "POST", headers: writer, body: form({ title: "Idle" }, [["index.html", "x"]]) });
+  const server = { requestIP: () => ({ address: "127.0.0.1" }), timeout: (_: Request, s: number) => void set.push(s) };
+  expect((await b.app.fetch(req(), server)).status).toBe(201);
+  expect(set).toEqual([255, 0, 10]);
+});
+
 test("restoring a video version copies it byte for byte", async () => {
   await upload({ id: "demo", title: "Demo" }, [["index.html", new Blob(["<p>v2</p>"])]]);
   const r = await fetch(`${b.base}/api/artifacts/demo/versions/1/restore`, { method: "POST", headers: writer });

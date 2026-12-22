@@ -203,12 +203,19 @@ for (const backend of backends) {
       expect(r.status).toBe(201);
       const restored = await (await fetch(`${b.base}/api/artifacts/clip/versions/1/restore`, { method: "POST", headers: writer })).json();
       expect(restored.version).toBe(2);
-      const part = await fetch(restored.content_url, { headers: { range: "bytes=500-" }, redirect: "manual" });
-      expect(part.status).toBe(206);
-      expect(part.headers.get("content-range")).toBe(`bytes 500-${data.length - 1}/${data.length}`);
-      expect(part.headers.get("content-type")).toBe("video/mp4");
-      expect(part.headers.get("content-security-policy")).toStartWith("sandbox allow-scripts");
-      expect(Buffer.from(await part.arrayBuffer()).equals(data.subarray(500))).toBe(true);
+      // As a player does: ask for the rest of the file until there is no more. Every answer needs a length.
+      let at = 500;
+      while (at < data.length) {
+        const part = await fetch(restored.content_url, { headers: { range: `bytes=${at}-` }, redirect: "manual" });
+        const got = Buffer.from(await part.arrayBuffer());
+        expect(part.status).toBe(206);
+        expect(part.headers.get("content-length")).toBe(String(got.length));
+        expect(part.headers.get("content-range")).toBe(`bytes ${at}-${at + got.length - 1}/${data.length}`);
+        expect(part.headers.get("content-type")).toBe("video/mp4");
+        expect(part.headers.get("content-security-policy")).toStartWith("sandbox allow-scripts");
+        expect(got.length > 0 && got.equals(data.subarray(at, at + got.length))).toBe(true);
+        at += got.length;
+      }
       const whole = await get("/api/artifacts/clip/download");
       expect(Buffer.from(await whole.arrayBuffer()).equals(data)).toBe(true);
     });

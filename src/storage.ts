@@ -39,6 +39,11 @@ export interface Storage {
    * is missing. Use this instead of `read` for files of any size: at most one CHUNK is in memory.
    */
   open(key: string, start: number, end: number): Promise<Blob | Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array> | null>;
+  /**
+   * The largest range `open` returns with a known length. Beyond it `open` gives a stream, which Bun
+   * sends without Content-Length (measured with Bun 1.4.2), and players rely on a length to seek.
+   */
+  readonly maxRange: number;
   /** Copies a stored file of `size` bytes to a local path. False when it is missing. */
   copyOut(key: string, path: string, size: number): Promise<boolean>;
   write(key: string, data: Blob | Uint8Array): Promise<void>;
@@ -62,6 +67,7 @@ export function localStorage(dataDir: string): Storage {
   const full = (key: string) => join(dataDir, key);
   return {
     location: dataDir,
+    maxRange: Infinity,
     async read(key) {
       const f = Bun.file(full(key));
       return (await f.exists()) ? f : null;
@@ -180,6 +186,7 @@ export function s3Storage(cfg: Extract<StorageConfig, { kind: "s3" }>, credentia
 
   return {
     location: `s3://${cfg.bucket}/${cfg.prefix}`,
+    maxRange: CHUNK,
     async read(key) {
       try {
         // The whole file, so a missing or failed read is known before any header is sent. Large files use `open`.

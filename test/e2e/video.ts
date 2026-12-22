@@ -23,6 +23,7 @@ async function publish(meta: object, files: [string, Blob][]) {
   return (await r.json()) as { content_url: string };
 }
 const video = await publish({ id: "clip", title: "Checkout Walkthrough", summary: "A short screen recording.", note: "First take" }, [["clip.mp4", clip]]);
+await publish({ id: "clip", title: "Checkout Walkthrough", note: "Second take" }, [["clip.mp4", clip]]);
 await publish({ id: "broken-clip", title: "Not Really a Video" }, [["broken.mp4", new Blob(["not a video"])]]);
 await publish({ id: "mixed", title: "Page, Then Video" }, [["index.html", new Blob(["<p>page</p>"])]]);
 await publish({ id: "mixed", title: "Page, Then Video" }, [["clip.mp4", clip]]);
@@ -73,11 +74,43 @@ for (const [label, opts] of [["", {}], ["-dark", { dark: true }], ["-phone", { w
 
     // The signed URL runs out in an open tab: Binder swaps in a new one and playback stays where it was.
     const before = await b.evaluate<number>(`${V}.currentTime`);
-    await b.evaluate(`{ window.__now = Date.now; Date.now = () => __now() + 8.75 * 3600_000; ${V}.dataset.src = "/c/clip/1/1.old/clip.mp4"; document.dispatchEvent(new Event("visibilitychange")); }`);
-    await b.waitFor(`${V}.dataset.src.includes("/c/clip/1/") && !${V}.dataset.src.includes(".old") && ${V}.readyState >= 1`);
+    await b.evaluate(`{ window.__now = Date.now; Date.now = () => __now() + 8.75 * 3600_000; ${V}.dataset.src = "/c/clip/2/1.old/clip.mp4"; document.dispatchEvent(new Event("visibilitychange")); }`);
+    await b.waitFor(`${V}.dataset.src.includes("/c/clip/2/") && !${V}.dataset.src.includes(".old") && ${V}.readyState >= 1`);
     const after = await b.evaluate<number>(`Date.now = __now; ${V}.currentTime`);
     check("a refreshed link keeps the playback position", before > 3 && Math.abs(after - before) < 0.1, { before, after });
 
+
+    // The same during playback of an old version, found by the player: the version, its bar, and playing all stay.
+    if (await b.evaluate<boolean>(`document.querySelector("#v-panel").hidden`)) await b.evaluate(`document.querySelector("#v-info").click()`);
+    await b.waitFor(`document.querySelectorAll("#v-history button").length === 2`);
+    await b.evaluate(`document.querySelector('#v-history button[data-ver="1"]').click()`);
+    await b.waitFor(`${V}.readyState >= 1`);
+    await b.evaluate(`(async () => { const v = ${V}; v.muted = true; await new Promise((r) => { v.onseeked = r; v.currentTime = 2; }); await v.play();
+      Date.now = () => __now() + 8.75 * 3600_000; v.dataset.src = "/c/clip/1/1.old/clip.mp4"; v.src = v.dataset.src; v.currentTime = 2; v.play().catch(() => {}); })()`);
+    await b.waitFor(`${V}.dataset.src.includes("/c/clip/1/") && !${V}.dataset.src.includes(".old") && ${V}.readyState >= 2`);
+    await Bun.sleep(400);
+    const old = await b.evaluate<Record<string, unknown>>(`(Date.now = __now, { bar: document.querySelector("#v-version").innerText.includes("Viewing version 1 of 2"), playing: !${V}.paused, at: ${V}.currentTime })`);
+    check("a link that runs out while an old version plays: same version, still playing", old.bar === true && old.playing === true && Number(old.at) >= 2, old);
+
+    // The server stops answering: say so, and play on after a retry.
+    await b.send("Network.enable");
+    await b.send("Network.setBlockedURLs", { urls: ["*/c/clip/*"] });
+    await b.evaluate(`{ const v = ${V}; v.pause(); v.src = v.dataset.src + "?again"; }`);
+    await b.waitFor(`!document.querySelector("#v-novideo").hidden`);
+    const outage = await b.evaluate<string>(`document.querySelector("#v-novideo").innerText`);
+    check("an outage is not blamed on the format", outage.includes("stopped loading") && outage.includes("Try again") && !outage.includes("Download"), outage);
+    if (SHOTS) await b.screenshot(`${SHOTS}/video-outage.png`);
+    await b.send("Network.setBlockedURLs", { urls: [] });
+    await b.evaluate(`document.querySelector("#v-novideo-retry").click()`);
+    await b.waitFor(`document.querySelector("#v-novideo").hidden && !${V}.hidden && ${V}.readyState >= 1`);
+    check("Try again plays it", true);
+
+    const step = await b.evaluate<Record<string, boolean>>(`(() => {
+      const button = ["#v-prev", "#v-next"].map((s) => document.querySelector(s)).find((x) => !x.disabled), was = location.pathname;
+      button.click();
+      return { moved: location.pathname !== was, clear: document.querySelector("#v-version").hidden };
+    })()`);
+    check("moving to another artifact clears the old-version bar", Boolean(step.moved && step.clear), step);
     await b.evaluate(`document.querySelector("#v-back").click()`);
     await b.waitFor(`document.querySelector("#viewer").hidden`);
     check("closing the viewer stops the download", await b.evaluate(`!${V}.hasAttribute("src") && ${V}.networkState === 0`));
@@ -87,6 +120,7 @@ for (const [label, opts] of [["", {}], ["-dark", { dark: true }], ["-phone", { w
     const dl = await b.evaluate<string>(`document.querySelector("#v-novideo-download").getAttribute("href")`);
     check("a file the browser cannot play says so and offers the download", dl === "/api/artifacts/broken-clip/versions/1/download", dl);
     check("its card keeps the generated cover", await b.evaluate(`!document.querySelector('[data-id="broken-clip"] img, [data-id="broken-clip"] .duration')`));
+    await Bun.sleep(300); // the viewer fades in
     if (SHOTS) await b.screenshot(`${SHOTS}/video-unplayable.png`);
 
     await b.goto(`${B}/a/mixed`);
