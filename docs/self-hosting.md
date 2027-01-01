@@ -42,10 +42,14 @@ The container starts as root only long enough to give `/data` to the unprivilege
 ## Bare Bun
 
 ```sh
+git clone https://github.com/pb3975/binder && cd binder
 bun install --production
+export BINDER_DATA_DIR=/var/lib/binder      # a folder your user can write to
 bun run binder token create --name you
-BINDER_DATA_DIR=/var/lib/binder bun src/server.ts
+bun src/server.ts
 ```
+
+The token command and the server must use the same `BINDER_DATA_DIR`. A token made in another folder does not sign in.
 
 Install Chromium for previews, or set `BINDER_PREVIEWS=off`. Run it under systemd, launchd, or any process manager. It listens on `127.0.0.1:8480` by default.
 
@@ -210,7 +214,7 @@ binder token list
 binder token revoke alice                     # also ends alice's browser sessions
 ```
 
-Run these where the data folder is: `docker compose exec binder binder token create --name alice`, `fly ssh console -C "binder token create --name alice"`, or `bun run binder token create --name alice` for bare Bun. There is no HTTP API for tokens. Whoever can run commands on the server is the admin.
+Run these where the data folder is: `docker compose exec binder binder token create --name alice`, `fly ssh console -C "binder token create --name alice"`, or `bun run binder token create --name alice` for bare Bun, with the same `BINDER_DATA_DIR` as the server. There is no HTTP API for tokens. Whoever can run commands on the server is the admin.
 
 - Agents send `Authorization: Bearer <token>`.
 - People paste their token once on the sign-in screen. Binder sets a 30-day session cookie (`HttpOnly`, `SameSite=Strict`) and never stores the token in the browser.
