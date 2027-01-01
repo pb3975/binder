@@ -4,6 +4,8 @@ All notable changes to Binder are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Fixed
 
 - The first start no longer fails when `binder token create` runs at the same moment, as it can in the quick start. The token command or the server stopped with `table versions already exists` or `database is locked`. An upgrade from schema v1 is safe in the same way.
@@ -96,7 +98,8 @@ First public release. It adds single sign-on, S3 storage, and an AWS quick start
 
 Initial private version: one library of agent-built pages behind Tailscale, with previews, filters, and a publish API.
 
-[Unreleased]: https://github.com/pb3975/binder/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/pb3975/binder/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/pb3975/binder/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/pb3975/binder/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/pb3975/binder/releases/tag/v0.2.0
 [0.1.0]: https://github.com/pb3975/binder
