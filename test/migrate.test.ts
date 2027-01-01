@@ -62,3 +62,34 @@ test("refuses a data folder from a newer Binder", () => {
   raw.close();
   expect(() => openDb(dataDir)).toThrow(/schema v99/);
 });
+
+// Separate processes, because that is how the server and `docker compose exec binder binder token create` meet.
+async function openTogether(dataDir: string, processes: number) {
+  const script = `
+    const { openDb } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "db.ts"))});
+    console.log("ready");
+    await Bun.stdin.text(); // all processes open at the same moment, when stdin closes
+    openDb(${JSON.stringify(dataDir)}).close();`;
+  const procs = Array.from({ length: processes }, () =>
+    Bun.spawn([process.execPath, "-e", script], { stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
+  await Promise.all(procs.map((p) => p.stdout.getReader().read()));
+  for (const p of procs) p.stdin.end();
+  return Promise.all(procs.map(async (p) => ((await p.exited) === 0 ? "ok" : await new Response(p.stderr).text())));
+}
+
+test("processes that open a new data folder at the same moment all succeed", async () => {
+  for (let round = 0; round < 5; round++) {
+    const dataDir = mkdtempSync(join(tmpdir(), "binder-first-start-"));
+    expect(await openTogether(dataDir, 4)).toEqual(["ok", "ok", "ok", "ok"]);
+  }
+}, 30_000);
+
+test("processes that open a v1 folder at the same moment migrate it once", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "binder-v1-together-"));
+  writeV1(dataDir, fixture);
+  expect(await openTogether(dataDir, 4)).toEqual(["ok", "ok", "ok", "ok"]);
+  const db = openDb(dataDir);
+  expect(db.list().map((a) => [a.id, a.version]).sort()).toEqual([["bundle", 1], ["loops", 3]]);
+  expect(db.version("loops", 3)!.files[0]!.sha256).toMatch(/^[0-9a-f]{64}$/);
+  db.close();
+});

@@ -175,14 +175,21 @@ const toVersion = (r: VersionDbRow): Version => ({ ...r, files: JSON.parse(r.fil
  */
 export function openDb(dataDir: string, opts: { migrate?: boolean } = {}) {
   const db = new Database(join(dataDir, "binder.sqlite"), { create: true });
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
-  const { user_version } = db.query("PRAGMA user_version").get() as { user_version: number };
-  if (user_version > SCHEMA_VERSION)
-    throw new Error(`binder.sqlite has schema v${user_version}; this Binder reads up to v${SCHEMA_VERSION}. Upgrade Binder.`);
-  if (user_version === 1 && opts.migrate === false)
-    throw new Error("binder.sqlite has schema v1, which only local storage can migrate. Start once with local storage first.");
-  if (user_version === 1) migrateV1(db, dataDir);
-  else if (user_version === 0) db.transaction(() => db.exec(V2_DDL + `PRAGMA user_version = ${SCHEMA_VERSION};`))();
+  // busy_timeout first: the switch to WAL needs a lock too, and would fail at once without it.
+  db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  const schemaVersion = () => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+  // The server and `binder token` can open a new folder at the same moment, as in the quick start. So
+  // take the write lock, then read the version again: the other process may have just created the tables.
+  if (schemaVersion() !== SCHEMA_VERSION)
+    db.transaction(() => {
+      const v = schemaVersion();
+      if (v > SCHEMA_VERSION)
+        throw new Error(`binder.sqlite has schema v${v}; this Binder reads up to v${SCHEMA_VERSION}. Upgrade Binder.`);
+      if (v === 1 && opts.migrate === false)
+        throw new Error("binder.sqlite has schema v1, which only local storage can migrate. Start once with local storage first.");
+      if (v === 1) migrateV1(db, dataDir);
+      else if (v === 0) db.exec(V2_DDL + `PRAGMA user_version = ${SCHEMA_VERSION};`);
+    }).immediate();
   db.exec(TOKENS_DDL);
 
   const artifactCols = [

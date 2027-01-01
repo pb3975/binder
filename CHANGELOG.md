@@ -4,6 +4,11 @@ All notable changes to Binder are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- The first start no longer fails when `binder token create` runs at the same moment, as it can in the quick start. The token command or the server stopped with `table versions already exists` or `database is locked`. An upgrade from schema v1 is safe in the same way.
+- The bare Bun steps in [docs/self-hosting.md](docs/self-hosting.md#bare-bun) create the token in the data folder that the server reads. Before, that token did not sign in.
+
 ## [0.3.0] - 2026-12-22
 
 Binder now stores and plays videos.
