@@ -99,6 +99,16 @@ async function open(o: { width: number; height: number; dark: boolean }) {
   return { b, log };
 }
 
+/**
+ * Waits until the page has drawn what just changed and no transition is running. A fixed sleep is not
+ * enough: on a busy runner, 200 ms can pass before a 120 ms transition gets its first frame. Two frames
+ * first, so a scroll has reached the observer that marks the index tabs.
+ */
+const settled = (b: Page) => b.evaluate(`(async () => {
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+  for (let a; (a = document.getAnimations()).length;) await Promise.allSettled(a.map((x) => x.finished));
+})()`);
+
 const shot = async (b: Page, name: string, fullPage: boolean) => SHOTS && b.screenshot(`${SHOTS}/${name}.png`, fullPage);
 
 for (const [width, height] of [[1280, 800], [390, 844]] as const) {
@@ -138,11 +148,11 @@ for (const [width, height] of [[1280, 800], [390, 844]] as const) {
       const lowContrast = await b.evaluate<string[]>(CONTRAST);
       check(`${tag}: all text meets WCAG AA contrast`, lowContrast.length === 0, lowContrast.slice(0, 5).join(" | "));
       await b.evaluate(`document.querySelector('.vm-history button[data-ver="1"]').click()`);
-      await Bun.sleep(200); // let the 120 ms background transition finish
+      await settled(b); // the row that was selected fades out, and mid-fade its text is below AA
       const lowOld = await b.evaluate<string[]>(CONTRAST);
       check(`${tag}: all text meets AA with an old version open`, lowOld.length === 0, lowOld.slice(0, 5).join(" | "));
       await b.evaluate(`document.querySelector("#vm-latest").click(); document.activeElement.blur(); scrollTo(0, 0)`);
-      await Bun.sleep(200); // focus moved to v3 and scrolled; let the page settle at the top
+      await settled(b); // focus moved to v3 and scrolled
       const mock = await b.evaluate<number>(`(() => { const v = document.querySelector("#viewer-mock"); return v.scrollWidth - v.clientWidth; })()`);
       check(`${tag}: the history model fits its box`, mock <= 0, `${mock}px`);
 
@@ -174,7 +184,7 @@ for (const [width, height] of [[1280, 800], [390, 844]] as const) {
         check(`${tag}: index tabs hidden on narrow screens`, !tabs.shown);
         await shot(b, `site-${width}-${dark ? "dark" : "light"}-first`, false);
       }
-      await Bun.sleep(150);
+      await settled(b);
       await shot(b, `site-${width}-${dark ? "dark" : "light"}-full`, true);
 
       check(`${tag}: no request to another origin`, log.foreign.length === 0, log.foreign.join(", "));
@@ -224,7 +234,7 @@ for (const [width, height] of [[1280, 800], [390, 844]] as const) {
       `document.querySelector('[data-ver="1"]').getAttribute("aria-pressed") === "true" && document.querySelector('[data-ver="3"]').getAttribute("aria-pressed") === "false"`));
     check("history: the change is announced", (await b.evaluate<string>(`document.querySelector("#vm-status").textContent`)) === banner);
     await b.evaluate(`document.querySelector("#history").scrollIntoView()`);
-    await Bun.sleep(200);
+    await settled(b);
     await shot(b, "site-history-v1", false);
     await b.evaluate(`document.querySelector("#vm-latest").click()`);
     check("history: back to latest restores the tiles", (await b.evaluate<string>(tiles)) === latest);
